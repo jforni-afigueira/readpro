@@ -642,7 +642,7 @@ export function useSmartTTS() {
 
   const setRate = useCallback(
     (r: number) => {
-      const clamped = Math.max(0.5, Math.min(r, 3.0));
+      const clamped = Math.round(Math.max(0.5, Math.min(r, 4.0)) * 100) / 100;
       rateRef.current = clamped;
       setState(s => ({ ...s, rate: clamped }));
       persistSettings({ rate: clamped });

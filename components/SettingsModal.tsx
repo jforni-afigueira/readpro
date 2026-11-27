@@ -595,40 +595,64 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {activeTab === 'voice' && (
             <>
               {/* Speed */}
-              <div className={`rounded-2xl p-4 border space-y-2.5 ${sectionCard}`}>
+              <div className={`rounded-2xl p-4 border space-y-3 ${sectionCard}`}>
                 <div className="flex items-center justify-between">
                   <span className={`text-xs sm:text-sm font-bold flex items-center gap-2 ${headingText}`}>
                     <Sliders size={15} className="text-amber-500" />
                     Velocidade de Leitura
                   </span>
-                  <span className="font-mono text-xs font-bold">{draftRate.toFixed(1)}x</span>
+                  <span className="font-mono text-xs font-bold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-500">
+                    {Number(draftRate.toFixed(2))}x
+                  </span>
                 </div>
-                <input
-                  type="range"
-                  min="0.5"
-                  max="3.0"
-                  step="0.1"
-                  value={draftRate}
-                  onChange={(e) => handleRateSliderChange(parseFloat(e.target.value))}
-                  onPointerUp={() => {
-                    if (rateDebounceRef.current) clearTimeout(rateDebounceRef.current);
-                    tts.setRate(draftRate);
-                  }}
-                  onTouchEnd={() => {
-                    if (rateDebounceRef.current) clearTimeout(rateDebounceRef.current);
-                    tts.setRate(draftRate);
-                  }}
-                  className="w-full h-2 rounded-lg appearance-none cursor-pointer bg-stone-300 dark:bg-stone-700 accent-amber-500"
-                  aria-label="Velocidade de leitura"
-                />
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  {[1.0, 1.25, 1.5, 1.8, 2.0].map((r) => (
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => tts.setRate(Math.max(0.5, Number((tts.state.rate - 0.1).toFixed(2))))}
+                    className={`px-2.5 py-1.5 rounded-xl border text-xs font-mono font-bold transition active:scale-95 shrink-0 ${pillBtn}`}
+                    title="Diminuir 0.1x"
+                    aria-label="Diminuir velocidade em 0.1x"
+                  >
+                    −0.1
+                  </button>
+                  <input
+                    type="range"
+                    min="0.5"
+                    max="4.0"
+                    step="0.05"
+                    value={draftRate}
+                    onChange={(e) => handleRateSliderChange(parseFloat(e.target.value))}
+                    onPointerUp={() => {
+                      if (rateDebounceRef.current) clearTimeout(rateDebounceRef.current);
+                      tts.setRate(draftRate);
+                    }}
+                    onTouchEnd={() => {
+                      if (rateDebounceRef.current) clearTimeout(rateDebounceRef.current);
+                      tts.setRate(draftRate);
+                    }}
+                    className="flex-1 h-2 rounded-lg appearance-none cursor-pointer bg-stone-300 dark:bg-stone-700 accent-amber-500"
+                    aria-label="Velocidade de leitura"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => tts.setRate(Math.min(4.0, Number((tts.state.rate + 0.1).toFixed(2))))}
+                    className={`px-2.5 py-1.5 rounded-xl border text-xs font-mono font-bold transition active:scale-95 shrink-0 ${pillBtn}`}
+                    title="Aumentar 0.1x"
+                    aria-label="Aumentar velocidade em 0.1x"
+                  >
+                    +0.1
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
+                  {[0.75, 1.0, 1.15, 1.25, 1.4, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0, 3.5, 4.0].map((r) => (
                     <button
                       key={r}
                       type="button"
                       onClick={() => tts.setRate(r)}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] border transition ${
-                        Math.abs(draftRate - r) < 0.05 ? accentActive : pillBtn
+                      className={`py-1.5 px-1 rounded-lg text-[11px] font-mono border transition active:scale-95 ${
+                        Math.abs(draftRate - r) < 0.03 ? accentActive : pillBtn
                       }`}
                     >
                       {r}x

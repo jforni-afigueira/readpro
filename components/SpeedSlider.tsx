@@ -63,8 +63,8 @@ export const SpeedSlider: React.FC<SpeedSliderProps> = ({
       <input
         type="range"
         min="0.5"
-        max="3.0"
-        step="0.1"
+        max="4.0"
+        step="0.05"
         value={draftRate}
         onChange={handleChange}
         onPointerUp={() => commitRate(latestDraftRef.current)}

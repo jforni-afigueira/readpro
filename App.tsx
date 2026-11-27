@@ -702,8 +702,16 @@ const App: React.FC = () => {
       });
     },
 
-    onIncreaseSpeed: () => tts.setRate(Math.min(tts.state.rate + 0.25, 3.0)),
-    onDecreaseSpeed: () => tts.setRate(Math.max(tts.state.rate - 0.25, 0.5)),
+    onIncreaseSpeed: () => {
+      const next = Math.min(Number((tts.state.rate + 0.15).toFixed(2)), 4.0);
+      tts.setRate(next);
+      showToast(`Velocidade: ${next}x`, 2000);
+    },
+    onDecreaseSpeed: () => {
+      const next = Math.max(Number((tts.state.rate - 0.15).toFixed(2)), 0.5);
+      tts.setRate(next);
+      showToast(`Velocidade: ${next}x`, 2000);
+    },
     
     // Smart View Commands (adapts automatically to PDF zoom vs EPUB font size)
     onZoomIn: () => {
