@@ -267,6 +267,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const mutedText = isDark ? 'text-stone-400' : isSepia ? 'text-[#735b42]' : 'text-stone-500';
   const headingText = isDark ? 'text-[#f3f1ea]' : isSepia ? 'text-[#281b0f]' : 'text-stone-900';
 
+  // Build a crisp high-contrast filled track gradient for range sliders across all 3 themes
+  const sliderTrackStyle = (value: number, min: number, max: number): React.CSSProperties => {
+    const pct = Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100));
+    const fill = isDark ? '#f59e0b' : isSepia ? '#9a5b25' : '#18181b';
+    const track = isDark ? 'rgba(255, 255, 255, 0.18)' : isSepia ? '#d8c5a3' : '#d6d3d1';
+    return {
+      background: `linear-gradient(to right, ${fill} 0%, ${fill} ${pct}%, ${track} ${pct}%, ${track} 100%)`,
+    };
+  };
+
   const tabs: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
     { id: 'visual', label: 'Visual & Leitura', icon: <Sliders size={15} /> },
     { id: 'voice', label: 'Voz & Áudio', icon: <Volume2 size={15} /> },
@@ -445,7 +455,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       step="0.05"
                       value={fontSizeScale}
                       onChange={(e) => onFontSizeScaleChange(parseFloat(e.target.value))}
-                      className="flex-1 h-2 rounded-lg appearance-none cursor-pointer bg-stone-300 dark:bg-stone-700 accent-amber-500"
+                      style={sliderTrackStyle(fontSizeScale, 0.75, 3.5)}
+                      className="flex-1 h-2 rounded-full appearance-none cursor-pointer"
                       aria-label="Tamanho da fonte EPUB"
                     />
                     <button
@@ -631,7 +642,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       if (rateDebounceRef.current) clearTimeout(rateDebounceRef.current);
                       tts.setRate(draftRate);
                     }}
-                    className="flex-1 h-2 rounded-lg appearance-none cursor-pointer bg-stone-300 dark:bg-stone-700 accent-amber-500"
+                    style={sliderTrackStyle(draftRate, 0.5, 4.0)}
+                    className="flex-1 h-2 rounded-full appearance-none cursor-pointer"
                     aria-label="Velocidade de leitura"
                   />
                   <button
@@ -687,7 +699,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     if (pitchDebounceRef.current) clearTimeout(pitchDebounceRef.current);
                     tts.setPitch(draftPitch);
                   }}
-                  className="w-full h-2 rounded-lg appearance-none cursor-pointer bg-stone-300 dark:bg-stone-700 accent-amber-500"
+                  style={sliderTrackStyle(draftPitch, 0.5, 1.6)}
+                  className="w-full h-2 rounded-full appearance-none cursor-pointer"
                   aria-label="Tom da voz"
                 />
                 <div className="flex items-center gap-1.5">
@@ -893,7 +906,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   step="0.1"
                   value={tvConfig.epubFontScale}
                   onChange={(e) => onChangeTvConfig({ epubFontScale: parseFloat(e.target.value) })}
-                  className="w-full h-2 rounded-lg appearance-none cursor-pointer bg-stone-300 dark:bg-stone-700 accent-amber-500"
+                  style={sliderTrackStyle(tvConfig.epubFontScale, 1.3, 3.2)}
+                  className="w-full h-2 rounded-full appearance-none cursor-pointer"
                   aria-label="Tamanho da fonte na TV"
                 />
                 <div className="flex items-center gap-1.5 flex-wrap">

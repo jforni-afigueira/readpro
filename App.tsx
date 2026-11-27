@@ -1,6 +1,6 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { 
-  Upload, BookOpen, CheckCircle2, Clock, Tv, Settings, LogOut, Sun, Coffee, Moon, Sparkles
+  Upload, BookOpen, CheckCircle2, Clock, Tv, Settings, LogOut, Sun, Coffee, Moon, Sparkles, Maximize, X
 } from 'lucide-react';
 import { PDFViewer } from './components/PDFViewer';
 import { EpubViewer } from './components/EpubViewer';
@@ -95,6 +95,7 @@ const App: React.FC = () => {
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [isTVMode, setIsTVMode] = useState(false);
   const [showTVOverlay, setShowTVOverlay] = useState(false);
+  const [needsTVFullscreenTap, setNeedsTVFullscreenTap] = useState(false);
 
   const openSettings = useCallback((tab: SettingsTab = 'visual') => {
     setSettingsTab(tab);
@@ -461,6 +462,7 @@ const App: React.FC = () => {
     tvEnteredFullscreenRef.current = false;
     setIsTVMode(false);
     setShowTVOverlay(false);
+    setNeedsTVFullscreenTap(false);
     if (tvOverlayTimerRef.current) {
       clearTimeout(tvOverlayTimerRef.current);
       tvOverlayTimerRef.current = null;
@@ -498,15 +500,19 @@ const App: React.FC = () => {
 
     isTVModeRef.current = true;
     setIsTVMode(true);
+    setNeedsTVFullscreenTap(false);
 
     if (cfg.useFullScreen && !document.fullscreenElement && document.documentElement.requestFullscreen) {
       document.documentElement
         .requestFullscreen()
         .then(() => {
           tvEnteredFullscreenRef.current = true;
+          setNeedsTVFullscreenTap(false);
         })
         .catch(() => {
+          // Browsers block requestFullscreen() from asynchronous voice commands (requires user gesture)
           tvEnteredFullscreenRef.current = false;
+          setNeedsTVFullscreenTap(true);
         });
     }
 
@@ -554,6 +560,9 @@ const App: React.FC = () => {
     const handler = () => {
       const nowFull = !!document.fullscreenElement;
       setIsFullScreen(nowFull);
+      if (nowFull) {
+        setNeedsTVFullscreenTap(false);
+      }
       if (!nowFull && isTVModeRef.current && tvEnteredFullscreenRef.current) {
         exitTVMode();
       }
@@ -895,6 +904,36 @@ const App: React.FC = () => {
         onActivateTVMode={() => activateTVMode()}
         onExitTVMode={exitTVMode}
       />
+
+      {/* One-Click Fullscreen Prompt when TV Mode was activated via voice (browser gesture policy) */}
+      {isTVMode && needsTVFullscreenTap && !isFullScreen && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[70] flex items-center gap-1.5 rounded-full px-3 py-1.5 bg-amber-500 text-stone-950 shadow-2xl text-xs font-bold animate-in fade-in slide-in-from-top-2 duration-200 no-double-click">
+          <button
+            type="button"
+            onClick={() => {
+              document.documentElement
+                .requestFullscreen()
+                .then(() => {
+                  tvEnteredFullscreenRef.current = true;
+                  setNeedsTVFullscreenTap(false);
+                })
+                .catch(() => setNeedsTVFullscreenTap(false));
+            }}
+            className="flex items-center gap-1.5 hover:opacity-80 transition cursor-pointer"
+          >
+            <Maximize size={14} />
+            <span>Toque aqui ou aperte F11 para ocultar a barra do navegador</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setNeedsTVFullscreenTap(false)}
+            className="p-0.5 rounded-full hover:bg-black/15 transition"
+            aria-label="Dispensar aviso de tela cheia"
+          >
+            <X size={13} />
+          </button>
+        </div>
+      )}
 
       {/* Discreet Auto-Hiding TV Mode Exit Pill */}
       {isTVMode && (

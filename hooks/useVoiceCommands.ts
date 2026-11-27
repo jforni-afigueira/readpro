@@ -77,7 +77,12 @@ function normalizeTranscript(raw: string): string {
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[.,!?;:"'()\[\]{}]/g, ' ')
+    .replace(/[.,!?;:"'()\[\]{}-]/g, ' ')
+    // Normalize common PT-BR speech variants of "TV" ("t v", "teve", "televisao", "televisor")
+    .replace(/\bt\s+v\b/g, 'tv')
+    .replace(/\bteve\b/g, 'tv')
+    .replace(/\btelevisao\b/g, 'tv')
+    .replace(/\btelevisor\b/g, 'tv')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -265,9 +270,10 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
 
         if (isListeningRef.current) {
           setMicStatus('reconnecting');
-          const backoffMs = Math.min(300 + consecutiveErrorsRef.current * 400, 2500);
+          const backoffMs = Math.min(250 + consecutiveErrorsRef.current * 350, 2200);
           clearRestartTimer();
           restartTimerRef.current = setTimeout(() => {
+            restartTimerRef.current = null;
             if (isListeningRef.current && myToken === sessionTokenRef.current) {
               startRecognition();
             }
@@ -368,8 +374,9 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
       if (isListeningRef.current) {
         clearRestartTimer();
         restartTimerRef.current = setTimeout(() => {
+          restartTimerRef.current = null;
           if (isListeningRef.current) startRecognition();
-        }, 700);
+        }, 650);
       }
     }
   }, [clearRestartTimer, showFeedback]);
@@ -385,12 +392,13 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
       ) {
         startRecognition();
       }
-    }, 2500);
+    }, 2000);
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible' && isListeningRef.current) {
         stopRecognition();
         restartTimerRef.current = setTimeout(() => {
+          restartTimerRef.current = null;
           if (isListeningRef.current) startRecognition();
         }, 350);
       }
@@ -400,8 +408,9 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
       if (isListeningRef.current) {
         stopRecognition();
         restartTimerRef.current = setTimeout(() => {
+          restartTimerRef.current = null;
           if (isListeningRef.current) startRecognition();
-        }, 650);
+        }, 550);
       }
     };
 
@@ -498,13 +507,19 @@ function matchCommand(rawTranscript: string, h: VoiceCommandHandlers): MatchResu
   }
 
   // --- 3. TV / PROJECTION MODE (Must precede generic Screen Modes) ---
+  // Intent-based detection so phrases like "sair modo tv", "tirar o modo tv", "desligar tv",
+  // "encerrar projecao", "voltar ao normal" ALWAYS exit instead of accidentally matching "modo tv"!
+  const mentionsTV = has(['tv', 'projecao', 'projetar', 'cinema']);
+  const hasExitIntent = has([
+    'sair', 'sai', 'saia', 'desativar', 'desativa', 'desligar', 'desliga',
+    'fechar', 'fecha', 'tirar', 'tira', 'cancelar', 'cancela', 'encerrar',
+    'encerra', 'parar', 'finalizar', 'remover', 'normal',
+  ]);
+
   if (
     h.onExitTVMode &&
-    has([
-      'sair do modo tv', 'sair da tv', 'sair da projecao', 'sair do modo projecao',
-      'sair do modo cinema', 'desativar modo tv', 'fechar modo tv', 'desligar modo tv',
-      'sair do modo teve', 'desativar modo teve',
-    ])
+    ((mentionsTV && hasExitIntent) ||
+      has(['modo normal', 'leitura normal', 'voltar ao normal', 'sair do modo']))
   ) {
     return {
       actionKey: 'tv-exit',
@@ -515,9 +530,12 @@ function matchCommand(rawTranscript: string, h: VoiceCommandHandlers): MatchResu
   }
   if (
     h.onEnterTVMode &&
+    !hasExitIntent &&
     has([
-      'modo tv', 'modo teve', 'modo televisao', 'modo projecao', 'modo cinema',
-      'projetar na tv', 'projetar', 'ativar modo tv', 'projecao na tv', 'ligar modo tv',
+      'modo tv', 'ativar tv', 'ativar modo tv', 'ligar tv', 'ligar modo tv',
+      'abrir modo tv', 'entrar no modo tv', 'entrar modo tv', 'colocar na tv',
+      'jogar na tv', 'exibir na tv', 'tela da tv', 'modo projecao',
+      'ativar projecao', 'modo cinema', 'projetar na tv', 'projetar', 'projecao na tv',
     ])
   ) {
     return {
