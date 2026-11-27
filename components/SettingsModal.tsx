@@ -283,9 +283,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     { cat: 'Páginas', cmd: 'Próxima / Anterior / Página [Nº]', desc: 'Avança, recua ou pula para uma página específica (PageUp / PageDown).' },
     { cat: 'Voz & Velocidade', cmd: 'Aumentar / Diminuir velocidade', desc: 'Ajusta o ritmo da fala durante a leitura.' },
     { cat: 'Aparência', cmd: 'Modo escuro / Modo sépia / Modo claro', desc: 'Alterna o tema visual instantaneamente.' },
+    { cat: 'Aparência', cmd: 'Remover fundo / Restaurar fundo', desc: 'Remove ou restaura a cor de fundo da página em arquivos EPUB.' },
     { cat: 'Zoom & Fonte', cmd: 'Aumentar / Diminuir zoom ou fonte', desc: 'Amplia ou reduz PDF/EPUB; diga "Ajustar tela" no PDF.' },
+    { cat: 'Temporizador', cmd: 'Temporizador 15 minutos / Desativar temporizador', desc: 'Define ou cancela o temporizador de sono por voz.' },
     { cat: 'Marcadores', cmd: 'Marcar página / Abrir marcadores / Próximo marcador', desc: 'Salva ou navega entre seus marcadores (Alt+M / Alt+B).' },
-    { cat: 'Painéis', cmd: 'Abrir histórico / Configurar voz / Recolher barra', desc: 'Controla gavetas e barra flutuante (Alt+H / Alt+V / Alt+P).' },
+    { cat: 'Painéis', cmd: 'Abrir configurações / Abrir histórico / Recolher barra', desc: 'Controla painéis e barra flutuante (Alt+H / Alt+V / Alt+P).' },
   ];
 
   const tvToggles: Array<{

@@ -670,8 +670,8 @@ const App: React.FC = () => {
   ]);
 
   // --- Voice Command Integration ---
-  const { isListening, toggleListening, lastCommand } = useVoiceCommands({
-    onPause: () => { if (tts.state.isPlaying) tts.pause(); },
+  const { isListening, micStatus, toggleListening, lastFeedback } = useVoiceCommands({
+    onPause: () => { if (tts.state.isPlaying && !tts.state.isPaused) tts.pause(); },
     onResume: () => { 
       if (tts.state.isPaused) {
          tts.resume();
@@ -688,30 +688,68 @@ const App: React.FC = () => {
     onNextParagraph: () => tts.skipParagraph('next'),
     onPrevParagraph: () => tts.skipParagraph('prev'),
 
-    // Theme and Font Size Voice Commands
+    // Theme, Background & Font Size Voice Commands
     onSetTheme: (t) => handleThemeChange(t),
     onIncreaseFontSize: () => handleFontSizeScaleChange(fontSizeScale + 0.15),
     onDecreaseFontSize: () => handleFontSizeScaleChange(fontSizeScale - 0.15),
+    onToggleRemoveBackground: (force) => {
+      setRemoveEpubBackground(prev => {
+        const next = typeof force === 'boolean' ? force : !prev;
+        try {
+          localStorage.setItem('leitor_epub_remove_bg', String(next));
+        } catch {}
+        return next;
+      });
+    },
 
     onIncreaseSpeed: () => tts.setRate(Math.min(tts.state.rate + 0.25, 3.0)),
     onDecreaseSpeed: () => tts.setRate(Math.max(tts.state.rate - 0.25, 0.5)),
     
-    // View Commands
-    onZoomIn: handleZoomIn,
-    onZoomOut: handleZoomOut,
+    // Smart View Commands (adapts automatically to PDF zoom vs EPUB font size)
+    onZoomIn: () => {
+      if (format === 'epub') {
+        handleFontSizeScaleChange(fontSizeScale + 0.15);
+      } else {
+        handleZoomIn();
+      }
+    },
+    onZoomOut: () => {
+      if (format === 'epub') {
+        handleFontSizeScaleChange(fontSizeScale - 0.15);
+      } else {
+        handleZoomOut();
+      }
+    },
     onFitScreen: handleFitScreen,
     onFullScreen: () => { 
         if(!document.fullscreenElement) toggleFullScreen(); 
     },
     onExitFullScreen: () => { 
-        if(document.fullscreenElement) toggleFullScreen(); 
+        if (isTVMode) {
+          exitTVMode();
+        } else if (document.fullscreenElement) {
+          toggleFullScreen();
+        }
     },
 
-    // History & Voice Settings Voice Commands
+    // History & Unified Settings Voice Commands
     onOpenHistory: () => setIsHistoryOpen(true),
     onCloseHistory: () => setIsHistoryOpen(false),
+    onOpenSettings: () => openSettings('visual'),
+    onCloseSettings: () => setIsSettingsOpen(false),
     onOpenTTSSettings: () => openSettings('voice'),
     onCloseTTSSettings: () => setIsSettingsOpen(false),
+
+    // Sleep Timer Voice Command
+    onSetSleepTimer: (mins) => {
+      if (mins === null) {
+        sleepTimer.cancel();
+        showToast('Temporizador de sono desativado.');
+      } else {
+        sleepTimer.setMinutes(mins);
+        showToast(`Temporizador de sono definido para ${mins} min.`);
+      }
+    },
 
     // Footer Collapse Voice Commands
     onToggleHeader: () => setIsFooterCollapsed(prev => !prev),
@@ -1090,11 +1128,41 @@ const App: React.FC = () => {
           </div>
         )}
 
-        {/* Visual feedback for voice commands */}
-        {isListening && lastCommand && (
-           <div className="absolute top-4 right-4 bg-black/70 text-white px-3 py-1 rounded-full text-xs z-50 animate-fade-in pointer-events-none shadow-lg border border-white/10 backdrop-blur-sm">
-              Ouvido: "{lastCommand}"
-           </div>
+        {/* Live Voice Status & Command Feedback Pill */}
+        {isListening && (
+          <div className="fixed top-4 left-4 z-50 flex items-center gap-2 pointer-events-none">
+            <div
+              className={`px-3 py-1.5 rounded-full text-xs shadow-xl border backdrop-blur-md flex items-center gap-2 transition-all ${
+                lastFeedback?.matched
+                  ? 'bg-emerald-950/90 border-emerald-500/50 text-emerald-200'
+                  : 'bg-[#11131a]/85 border-white/15 text-stone-200'
+              }`}
+            >
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  micStatus === 'listening'
+                    ? 'bg-emerald-400 animate-pulse'
+                    : micStatus === 'reconnecting'
+                    ? 'bg-amber-400 animate-pulse'
+                    : 'bg-rose-400'
+                }`}
+              />
+              {lastFeedback ? (
+                lastFeedback.matched ? (
+                  <span>
+                    <strong className="text-emerald-300">{lastFeedback.actionLabel}</strong>
+                    <span className="opacity-70 ml-1.5">("{lastFeedback.transcript}")</span>
+                  </span>
+                ) : (
+                  <span className="opacity-80">Ouvido: "{lastFeedback.transcript}"</span>
+                )
+              ) : (
+                <span className="opacity-85">
+                  {micStatus === 'reconnecting' ? 'Reconectando microfone...' : 'Voz ativa — aguardando comando'}
+                </span>
+              )}
+            </div>
+          </div>
         )}
 
         {file && format === 'pdf' && (
