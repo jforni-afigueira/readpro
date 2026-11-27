@@ -59,18 +59,24 @@ export interface VoiceFeedback {
 
 export type MicStatus = 'idle' | 'listening' | 'reconnecting' | 'unsupported' | 'error';
 
-interface MatchResult {
+interface ScoredMatch {
   actionKey: string;
   actionLabel: string;
   allowInterim: boolean;
+  start: number;
+  end: number;
+  length: number;
+  priority: number;
+  matchedText: string;
   execute: () => void;
 }
 
 /**
  * Normalizes Brazilian Portuguese speech transcripts:
  * - lowercases
- * - removes accents/diacritics (e.g., "próxima" -> "proxima", "página" -> "pagina")
- * - strips punctuation and collapses extra whitespace
+ * - removes accents/diacritics
+ * - strips punctuation
+ * - normalizes common PT-BR speech variants ("t v", "teve", "televisao" -> "tv"; "full screen" -> "fullscreen")
  */
 function normalizeTranscript(raw: string): string {
   return raw
@@ -78,18 +84,17 @@ function normalizeTranscript(raw: string): string {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[.,!?;:"'()\[\]{}-]/g, ' ')
-    // Normalize common PT-BR speech variants of "TV" ("t v", "teve", "televisao", "televisor")
     .replace(/\bt\s+v\b/g, 'tv')
     .replace(/\bteve\b/g, 'tv')
     .replace(/\btelevisao\b/g, 'tv')
     .replace(/\btelevisor\b/g, 'tv')
+    .replace(/\bfull\s+screen\b/g, 'fullscreen')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
 /**
- * Converts common spoken Portuguese numbers (1..999) to digits so commands like
- * "pagina vinte e cinco" or "capitulo tres" work reliably.
+ * Converts common spoken Portuguese numbers (1..999) to digits.
  */
 function parseSpokenPortugueseNumber(phrase: string): number | null {
   const digitMatch = phrase.match(/\b(\d{1,5})\b/);
@@ -138,15 +143,6 @@ function parseSpokenPortugueseNumber(phrase: string): number | null {
   return foundAny && total > 0 ? total : null;
 }
 
-/**
- * Word-boundary phrase matcher: prevents false substring collisions
- * (e.g. "esc" matching "escuro", or "ler" matching "acelerar").
- */
-function hasPhrase(normalizedText: string, phrases: string[]): boolean {
-  const padded = ` ${normalizedText} `;
-  return phrases.some(p => padded.includes(` ${p} `));
-}
-
 export function useVoiceCommands(handlers: VoiceCommandHandlers) {
   const [isListening, setIsListening] = useState(false);
   const [micStatus, setMicStatus] = useState<MicStatus>('idle');
@@ -162,9 +158,9 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
   const handlersRef = useRef(handlers);
   const sessionTokenRef = useRef(0);
 
-  // Smart deduplication: prevents firing the same interim+final utterance twice
-  // while still allowing rapid consecutive distinct commands (e.g. "proxima" then "ler")
-  const consumedResultIndexRef = useRef<number>(-1);
+  // Per-slot consumed character offset so consecutive overlapping commands in the same
+  // continuous recognition slot (e.g. "modo tv ... sair do modo tv") are NEVER ignored!
+  const consumedOffsetsRef = useRef<Map<number, number>>(new Map());
   const lastActionRef = useRef<{ key: string; time: number }>({ key: '', time: 0 });
   const consecutiveErrorsRef = useRef<number>(0);
 
@@ -199,7 +195,7 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
     sessionTokenRef.current++;
     clearRestartTimer();
     isServiceRunningRef.current = false;
-    consumedResultIndexRef.current = -1;
+    consumedOffsetsRef.current.clear();
 
     if (recognitionRef.current) {
       const rec = recognitionRef.current;
@@ -253,7 +249,7 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
       recognition.interimResults = true;
       recognition.maxAlternatives = 3;
 
-      consumedResultIndexRef.current = -1;
+      consumedOffsetsRef.current.clear();
 
       recognition.onstart = () => {
         if (myToken !== sessionTokenRef.current) return;
@@ -266,11 +262,11 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
         if (myToken !== sessionTokenRef.current) return;
         isServiceRunningRef.current = false;
         recognitionRef.current = null;
-        consumedResultIndexRef.current = -1;
+        consumedOffsetsRef.current.clear();
 
         if (isListeningRef.current) {
           setMicStatus('reconnecting');
-          const backoffMs = Math.min(250 + consecutiveErrorsRef.current * 350, 2200);
+          const backoffMs = Math.min(220 + consecutiveErrorsRef.current * 350, 2000);
           clearRestartTimer();
           restartTimerRef.current = setTimeout(() => {
             restartTimerRef.current = null;
@@ -317,49 +313,53 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
           const result = event.results[i];
           if (!result || result.length === 0) continue;
 
-          // If this utterance slot already triggered a command during interim, skip its final duplicate
-          if (i <= consumedResultIndexRef.current) {
-            continue;
-          }
-
           const isFinal = Boolean(result.isFinal);
+          const prevConsumed = consumedOffsetsRef.current.get(i) || 0;
 
-          // Test all returned recognition alternatives (up to 3) so minor mishearings still work
-          let matched: MatchResult | null = null;
-          let matchedRawText = '';
+          // Evaluate up to 3 alternatives, slicing ONLY the unconsumed tail of this utterance slot
+          let bestMatch: ScoredMatch | null = null;
+          let matchedTailLen = 0;
 
           for (let alt = 0; alt < result.length; alt++) {
             const rawAlt = result[alt]?.transcript;
             if (!rawAlt || typeof rawAlt !== 'string') continue;
-            const candidate = matchCommand(rawAlt, handlersRef.current);
-            if (candidate) {
-              // Only fire interim matches for unambiguous commands (not numbered jumps like "pagina 1" before "125")
-              if (isFinal || candidate.allowInterim) {
-                matched = candidate;
-                matchedRawText = rawAlt.trim();
-                break;
-              }
+
+            const normalizedFull = normalizeTranscript(rawAlt);
+            if (!normalizedFull) continue;
+
+            // If recognition revised the text shorter than prevConsumed, reset offset safely
+            const safeOffset = prevConsumed <= normalizedFull.length ? prevConsumed : 0;
+            const unconsumedTail = normalizedFull.slice(safeOffset).trim();
+            if (!unconsumedTail) continue;
+
+            const candidate = findBestCommand(unconsumedTail, handlersRef.current);
+            if (candidate && (isFinal || candidate.allowInterim)) {
+              bestMatch = candidate;
+              matchedTailLen = normalizedFull.length;
+              break;
             }
           }
 
-          if (matched) {
+          if (bestMatch) {
             const now = Date.now();
             const isSameRecent =
-              lastActionRef.current.key === matched.actionKey &&
-              now - lastActionRef.current.time < 1300;
-            const isTooRapidAny = now - lastActionRef.current.time < 420;
+              lastActionRef.current.key === bestMatch.actionKey &&
+              now - lastActionRef.current.time < 1100;
+            const isTooRapidAny = now - lastActionRef.current.time < 220;
 
             if (!isSameRecent && !isTooRapidAny) {
-              consumedResultIndexRef.current = i;
-              lastActionRef.current = { key: matched.actionKey, time: now };
-              matched.execute();
-              showFeedback(matchedRawText, true, matched.actionLabel);
-              break;
+              consumedOffsetsRef.current.set(i, matchedTailLen);
+              lastActionRef.current = { key: bestMatch.actionKey, time: now };
+              bestMatch.execute();
+              showFeedback(bestMatch.matchedText, true, bestMatch.actionLabel);
             }
           } else if (isFinal) {
-            const primaryRaw = (result[0]?.transcript || '').trim();
-            if (primaryRaw) {
-              showFeedback(primaryRaw, false);
+            const primaryNorm = normalizeTranscript(result[0]?.transcript || '');
+            const safeOffset = prevConsumed <= primaryNorm.length ? prevConsumed : 0;
+            const tail = primaryNorm.slice(safeOffset).trim();
+            consumedOffsetsRef.current.set(i, primaryNorm.length);
+            if (tail) {
+              showFeedback(tail, false);
             }
           }
         }
@@ -376,12 +376,12 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
         restartTimerRef.current = setTimeout(() => {
           restartTimerRef.current = null;
           if (isListeningRef.current) startRecognition();
-        }, 650);
+        }, 600);
       }
     }
   }, [clearRestartTimer, showFeedback]);
 
-  // Robustness listeners: watchdog, visibility change, fullscreen transitions
+  // Robustness listeners: watchdog, visibility change, and NON-DESTRUCTIVE fullscreen check
   useEffect(() => {
     const watchdogInterval = setInterval(() => {
       if (
@@ -392,25 +392,31 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
       ) {
         startRecognition();
       }
-    }, 2000);
+    }, 1800);
 
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible' && isListeningRef.current) {
-        stopRecognition();
+      if (document.visibilityState === 'visible' && isListeningRef.current && !isServiceRunningRef.current) {
+        clearRestartTimer();
         restartTimerRef.current = setTimeout(() => {
           restartTimerRef.current = null;
-          if (isListeningRef.current) startRecognition();
-        }, 350);
+          if (isListeningRef.current && !isServiceRunningRef.current) {
+            startRecognition();
+          }
+        }, 300);
       }
     };
 
+    // IMPORTANT: Never forcefully kill an active mic on fullscreenchange!
+    // Only revive it if the browser itself dropped the mic during the fullscreen transition.
     const handleFullScreenChange = () => {
       if (isListeningRef.current) {
-        stopRecognition();
+        clearRestartTimer();
         restartTimerRef.current = setTimeout(() => {
           restartTimerRef.current = null;
-          if (isListeningRef.current) startRecognition();
-        }, 550);
+          if (isListeningRef.current && !isServiceRunningRef.current) {
+            startRecognition();
+          }
+        }, 450);
       }
     };
 
@@ -422,7 +428,7 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       document.removeEventListener('fullscreenchange', handleFullScreenChange);
     };
-  }, [startRecognition, stopRecognition]);
+  }, [startRecognition, clearRestartTimer]);
 
   const toggleListening = useCallback(() => {
     if (isListeningRef.current) {
@@ -458,438 +464,487 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
 }
 
 // ============================================================================
-// HIGH-PRECISION COMMAND MATCHER (Accent-free, Word-Boundary Safe, PT-BR Aware)
+// POSITION-AWARE, OVERLAP-SAFE COMMAND PARSER
+// Collects ALL matching commands in the unconsumed text and picks the MOST RECENT
+// (latest end position) and MOST SPECIFIC (longest phrase, e.g. "sair do modo tv"
+// always beats "modo tv" covering the same ending!).
 // ============================================================================
-function matchCommand(rawTranscript: string, h: VoiceCommandHandlers): MatchResult | null {
-  const t = normalizeTranscript(rawTranscript);
+function findBestCommand(t: string, h: VoiceCommandHandlers): ScoredMatch | null {
   if (!t) return null;
 
-  const has = (phrases: string[]) => hasPhrase(t, phrases);
+  const candidates: ScoredMatch[] = [];
 
-  // --- 1. SLEEP TIMER (Final only so full number is captured) ---
-  if (h.onSetSleepTimer) {
-    if (has(['desativar temporizador', 'cancelar temporizador', 'desligar temporizador', 'parar temporizador'])) {
-      return {
-        actionKey: 'sleep-off',
-        actionLabel: 'Temporizador desativado',
-        allowInterim: true,
-        execute: () => h.onSetSleepTimer?.(null),
-      };
+  const addPhrases = (
+    phrases: string[],
+    actionKey: string,
+    actionLabel: string,
+    execute: () => void,
+    priority = 10,
+    allowInterim = true
+  ) => {
+    const padded = ` ${t} `;
+    for (const p of phrases) {
+      const needle = ` ${p} `;
+      let searchFrom = 0;
+      let idx = padded.indexOf(needle, searchFrom);
+      while (idx !== -1) {
+        const start = idx;
+        const end = idx + p.length;
+        candidates.push({
+          actionKey,
+          actionLabel,
+          allowInterim,
+          start,
+          end,
+          length: p.length,
+          priority,
+          matchedText: p,
+          execute,
+        });
+        searchFrom = idx + 1;
+        idx = padded.indexOf(needle, searchFrom);
+      }
     }
+  };
+
+  const addRegex = (
+    regex: RegExp,
+    actionKey: string,
+    actionLabel: string,
+    execute: () => void,
+    priority = 15,
+    allowInterim = true
+  ) => {
+    const gRegex = new RegExp(regex.source, regex.flags.includes('g') ? regex.flags : `${regex.flags}g`);
+    let m: RegExpExecArray | null;
+    while ((m = gRegex.exec(t)) !== null) {
+      const matchedText = m[0].trim();
+      const start = m.index;
+      const end = start + m[0].length;
+      candidates.push({
+        actionKey,
+        actionLabel,
+        allowInterim,
+        start,
+        end,
+        length: matchedText.length,
+        priority,
+        matchedText,
+        execute,
+      });
+    }
+  };
+
+  // --- 1. SLEEP TIMER ---
+  if (h.onSetSleepTimer) {
+    addPhrases(
+      ['desativar temporizador', 'cancelar temporizador', 'desligar temporizador', 'parar temporizador'],
+      'sleep-off',
+      'Temporizador desativado',
+      () => h.onSetSleepTimer?.(null),
+      20
+    );
     const timerMatch = t.match(/(?:temporizador|dormir|sono|desligar em|pausar em)\s+(?:de\s+|em\s+|para\s+)?(.+?)(?:\s+minutos?|\s+min)?$/);
     if (timerMatch) {
       const mins = parseSpokenPortugueseNumber(timerMatch[1]);
       if (mins && mins >= 1 && mins <= 240) {
-        return {
+        candidates.push({
           actionKey: `sleep-${mins}`,
           actionLabel: `Temporizador: ${mins} min`,
           allowInterim: false,
+          start: timerMatch.index || 0,
+          end: t.length,
+          length: timerMatch[0].length,
+          priority: 25,
+          matchedText: timerMatch[0],
           execute: () => h.onSetSleepTimer?.(mins),
-        };
+        });
       }
     }
   }
 
-  // --- 2. JUMP TO SPECIFIC PAGE / CHAPTER (Final only so "pagina 125" isn't cut at "1") ---
+  // --- 2. JUMP TO SPECIFIC PAGE / CHAPTER ---
   const pageJumpMatch = t.match(
-    /(?:ir para|va para|vai para|pular para|pule para|acessar|abrir|mostrar)?\s*(?:a\s+|o\s+)?(?:pagina|capitulo)\s+(.+)$/
+    /(?:ir para|va para|vai para|pular para|pule para|acessar|abrir|mostrar)?\s*(?:a\s+|o\s+)?(?:pagina|capitulo)\s+([a-z0-9\s]+)$/
   );
   if (pageJumpMatch) {
     const pageNum = parseSpokenPortugueseNumber(pageJumpMatch[1]);
     if (pageNum && pageNum > 0) {
-      return {
+      candidates.push({
         actionKey: `goto-${pageNum}`,
         actionLabel: `Ir para pág. ${pageNum}`,
         allowInterim: false,
+        start: pageJumpMatch.index || 0,
+        end: t.length,
+        length: pageJumpMatch[0].length,
+        priority: 25,
+        matchedText: pageJumpMatch[0].trim(),
         execute: () => h.onGoToPage(pageNum),
-      };
+      });
     }
   }
 
-  // --- 3. TV / PROJECTION MODE (Must precede generic Screen Modes) ---
-  // Intent-based detection so phrases like "sair modo tv", "tirar o modo tv", "desligar tv",
-  // "encerrar projecao", "voltar ao normal" ALWAYS exit instead of accidentally matching "modo tv"!
-  const mentionsTV = has(['tv', 'projecao', 'projetar', 'cinema']);
-  const hasExitIntent = has([
-    'sair', 'sai', 'saia', 'desativar', 'desativa', 'desligar', 'desliga',
-    'fechar', 'fecha', 'tirar', 'tira', 'cancelar', 'cancela', 'encerrar',
-    'encerra', 'parar', 'finalizar', 'remover', 'normal',
-  ]);
-
-  if (
-    h.onExitTVMode &&
-    ((mentionsTV && hasExitIntent) ||
-      has(['modo normal', 'leitura normal', 'voltar ao normal', 'sair do modo']))
-  ) {
-    return {
-      actionKey: 'tv-exit',
-      actionLabel: 'Sair do Modo TV',
-      allowInterim: true,
-      execute: () => h.onExitTVMode?.(),
-    };
+  // --- 3. TV / PROJECTION MODE (Self-contained regexes, zero cross-contamination) ---
+  if (h.onExitTVMode) {
+    addRegex(
+      /\b(?:sair|sai|saia|desativar|desativa|desligar|desliga|fechar|fecha|tirar|tira|cancelar|cancela|encerrar|encerra|finalizar|remover)\s+(?:do\s+|da\s+|o\s+|a\s+)?(?:modo\s+)?(?:tv|projecao|cinema)\b/,
+      'tv-exit',
+      'Sair do Modo TV',
+      () => h.onExitTVMode?.(),
+      30
+    );
+    addPhrases(
+      ['modo normal', 'leitura normal', 'voltar ao normal', 'sair do modo'],
+      'tv-exit',
+      'Sair do Modo TV',
+      () => h.onExitTVMode?.(),
+      22
+    );
   }
-  if (
-    h.onEnterTVMode &&
-    !hasExitIntent &&
-    has([
-      'modo tv', 'ativar tv', 'ativar modo tv', 'ligar tv', 'ligar modo tv',
-      'abrir modo tv', 'entrar no modo tv', 'entrar modo tv', 'colocar na tv',
-      'jogar na tv', 'exibir na tv', 'tela da tv', 'modo projecao',
-      'ativar projecao', 'modo cinema', 'projetar na tv', 'projetar', 'projecao na tv',
-    ])
-  ) {
-    return {
-      actionKey: 'tv-enter',
-      actionLabel: 'Ativar Modo TV',
-      allowInterim: true,
-      execute: () => h.onEnterTVMode?.(),
-    };
+  if (h.onEnterTVMode) {
+    addRegex(
+      /\b(?:entrar\s+(?:no\s+)?|ativar\s+(?:o\s+)?|ligar\s+(?:o\s+)?|abrir\s+(?:o\s+)?|colocar\s+(?:no\s+|na\s+)?|jogar\s+(?:na\s+)?|exibir\s+(?:na\s+)?)?(?:modo\s+tv|modo\s+projecao|modo\s+cinema|projetar\s+na\s+tv|projecao\s+na\s+tv|tela\s+da\s+tv|ativar\s+tv|ligar\s+tv|ativar\s+projecao|projetar)\b/,
+      'tv-enter',
+      'Ativar Modo TV',
+      () => h.onEnterTVMode?.(),
+      24
+    );
   }
 
-  // --- 4. READING THEMES (Must precede Screen Modes so "escuro" never conflicts!) ---
+  // --- 4. FULLSCREEN & SCREEN FIT (Self-contained regexes, exit always outranks enter when overlapping) ---
+  addRegex(
+    /\b(?:sair|sai|saia|desativar|desativa|fechar|fecha|tirar|tira|cancelar|encerrar)\s+(?:da\s+|de\s+|do\s+|a\s+)?(?:modo\s+)?(?:tela\s+cheia|tela\s+inteira|fullscreen|tela)\b/,
+    'fs-exit',
+    'Sair de tela cheia',
+    () => h.onExitFullScreen(),
+    28
+  );
+  addPhrases(
+    ['janela normal', 'minimizar tela', 'restaurar janela'],
+    'fs-exit',
+    'Sair de tela cheia',
+    () => h.onExitFullScreen(),
+    22
+  );
+  addRegex(
+    /\b(?:entrar\s+(?:em\s+|na\s+)?|ativar\s+(?:a\s+|o\s+)?|abrir\s+(?:em\s+)?|colocar\s+(?:em\s+)?)?(?:modo\s+)?(?:tela\s+cheia|tela\s+inteira|fullscreen|maximizar\s+tela|ocupar\s+tela)\b/,
+    'fs-enter',
+    'Tela cheia',
+    () => h.onFullScreen(),
+    22
+  );
+  addPhrases(
+    ['ajustar tela', 'ajustar a tela', 'ajuste de tela', 'tamanho normal', 'resetar zoom', 'caber na tela', 'enquadrar'],
+    'fit-screen',
+    'Ajustar à tela',
+    () => h.onFitScreen(),
+    18
+  );
+
+  // --- 5. READING THEMES ---
   if (h.onSetTheme) {
-    if (has(['modo sepia', 'tema sepia', 'ativar sepia', 'leitura sepia', 'cor sepia', 'sepia'])) {
-      return {
-        actionKey: 'theme-sepia',
-        actionLabel: 'Tema Sépia',
-        allowInterim: true,
-        execute: () => h.onSetTheme?.('sepia'),
-      };
-    }
-    if (has(['modo escuro', 'tema escuro', 'modo dark', 'tema dark', 'ativar dark', 'modo noturno', 'tema noturno', 'ativar modo escuro', 'escuro'])) {
-      return {
-        actionKey: 'theme-dark',
-        actionLabel: 'Tema Escuro',
-        allowInterim: true,
-        execute: () => h.onSetTheme?.('dark'),
-      };
-    }
-    if (has(['modo clean', 'tema clean', 'modo claro', 'tema claro', 'modo branco', 'tema branco', 'ativar claro', 'modo papel', 'tema papel'])) {
-      return {
-        actionKey: 'theme-clean',
-        actionLabel: 'Tema Claro',
-        allowInterim: true,
-        execute: () => h.onSetTheme?.('clean'),
-      };
-    }
+    addPhrases(
+      ['modo sepia', 'tema sepia', 'ativar sepia', 'leitura sepia', 'cor sepia', 'sepia'],
+      'theme-sepia',
+      'Tema Sépia',
+      () => h.onSetTheme?.('sepia'),
+      18
+    );
+    addPhrases(
+      ['modo escuro', 'tema escuro', 'modo dark', 'tema dark', 'ativar dark', 'modo noturno', 'tema noturno', 'ativar modo escuro', 'escuro'],
+      'theme-dark',
+      'Tema Escuro',
+      () => h.onSetTheme?.('dark'),
+      18
+    );
+    addPhrases(
+      ['modo clean', 'tema clean', 'modo claro', 'tema claro', 'modo branco', 'tema branco', 'ativar claro', 'modo papel', 'tema papel'],
+      'theme-clean',
+      'Tema Claro',
+      () => h.onSetTheme?.('clean'),
+      18
+    );
   }
 
-  // --- 5. EPUB BACKGROUND REMOVAL ---
+  // --- 6. EPUB BACKGROUND REMOVAL ---
   if (h.onToggleRemoveBackground) {
-    if (has(['remover fundo', 'limpar fundo', 'sem fundo', 'tirar fundo', 'remover cor de fundo', 'tirar cor de fundo'])) {
-      return {
-        actionKey: 'bg-remove',
-        actionLabel: 'Remover fundo',
-        allowInterim: true,
-        execute: () => h.onToggleRemoveBackground?.(true),
-      };
-    }
-    if (has(['restaurar fundo', 'colocar fundo', 'mostrar fundo', 'com fundo', 'voltar fundo'])) {
-      return {
-        actionKey: 'bg-restore',
-        actionLabel: 'Restaurar fundo',
-        allowInterim: true,
-        execute: () => h.onToggleRemoveBackground?.(false),
-      };
-    }
+    addPhrases(
+      ['remover fundo', 'limpar fundo', 'sem fundo', 'tirar fundo', 'remover cor de fundo', 'tirar cor de fundo'],
+      'bg-remove',
+      'Remover fundo',
+      () => h.onToggleRemoveBackground?.(true),
+      20
+    );
+    addPhrases(
+      ['restaurar fundo', 'colocar fundo', 'mostrar fundo', 'com fundo', 'voltar fundo'],
+      'bg-restore',
+      'Restaurar fundo',
+      () => h.onToggleRemoveBackground?.(false),
+      20
+    );
   }
 
-  // --- 6. BOOKMARKS ---
-  if (h.onRemoveBookmark && has(['remover marcador', 'excluir marcador', 'apagar marcador', 'desmarcar pagina', 'desmarcar'])) {
-    return {
-      actionKey: 'bm-remove',
-      actionLabel: 'Remover marcador',
-      allowInterim: true,
-      execute: () => h.onRemoveBookmark?.(),
-    };
+  // --- 7. BOOKMARKS ---
+  if (h.onRemoveBookmark) {
+    addPhrases(
+      ['remover marcador', 'excluir marcador', 'apagar marcador', 'desmarcar pagina', 'desmarcar'],
+      'bm-remove',
+      'Remover marcador',
+      () => h.onRemoveBookmark?.(),
+      20
+    );
   }
-  if (h.onNextBookmark && has(['proximo marcador', 'avancar marcador', 'seguir marcador'])) {
-    return {
-      actionKey: 'bm-next',
-      actionLabel: 'Próximo marcador',
-      allowInterim: true,
-      execute: () => h.onNextBookmark?.(),
-    };
+  if (h.onNextBookmark) {
+    addPhrases(
+      ['proximo marcador', 'avancar marcador', 'seguir marcador'],
+      'bm-next',
+      'Próximo marcador',
+      () => h.onNextBookmark?.(),
+      20
+    );
   }
-  if (h.onPrevBookmark && has(['marcador anterior', 'voltar marcador', 'recuar marcador'])) {
-    return {
-      actionKey: 'bm-prev',
-      actionLabel: 'Marcador anterior',
-      allowInterim: true,
-      execute: () => h.onPrevBookmark?.(),
-    };
+  if (h.onPrevBookmark) {
+    addPhrases(
+      ['marcador anterior', 'voltar marcador', 'recuar marcador'],
+      'bm-prev',
+      'Marcador anterior',
+      () => h.onPrevBookmark?.(),
+      20
+    );
   }
-  if (h.onCloseBookmarks && has(['fechar marcadores', 'ocultar marcadores', 'esconder marcadores', 'sair dos marcadores'])) {
-    return {
-      actionKey: 'bm-close',
-      actionLabel: 'Fechar marcadores',
-      allowInterim: true,
-      execute: () => h.onCloseBookmarks?.(),
-    };
+  if (h.onCloseBookmarks) {
+    addPhrases(
+      ['fechar marcadores', 'ocultar marcadores', 'esconder marcadores', 'sair dos marcadores'],
+      'bm-close',
+      'Fechar marcadores',
+      () => h.onCloseBookmarks?.(),
+      20
+    );
   }
-  if (h.onOpenBookmarks && has(['abrir marcadores', 'ver marcadores', 'mostrar marcadores', 'meus marcadores', 'listar marcadores', 'painel de marcadores', 'exibir marcadores', 'marcadores'])) {
-    return {
-      actionKey: 'bm-open',
-      actionLabel: 'Abrir marcadores',
-      allowInterim: true,
-      execute: () => h.onOpenBookmarks?.(),
-    };
+  if (h.onOpenBookmarks) {
+    addPhrases(
+      ['abrir marcadores', 'ver marcadores', 'mostrar marcadores', 'meus marcadores', 'listar marcadores', 'painel de marcadores', 'exibir marcadores', 'marcadores'],
+      'bm-open',
+      'Abrir marcadores',
+      () => h.onOpenBookmarks?.(),
+      16
+    );
   }
-  if (h.onToggleBookmark && has(['salvar marcador', 'adicionar marcador', 'criar marcador', 'marcar pagina', 'marcar esta pagina', 'novo marcador', 'salvar esta pagina', 'marcar'])) {
-    return {
-      actionKey: 'bm-toggle',
-      actionLabel: 'Marcar página',
-      allowInterim: true,
-      execute: () => h.onToggleBookmark?.(),
-    };
-  }
-
-  // --- 7. HISTORY & UNIFIED SETTINGS ---
-  if (h.onCloseHistory && has(['fechar historico', 'ocultar historico', 'esconder historico'])) {
-    return {
-      actionKey: 'hist-close',
-      actionLabel: 'Fechar histórico',
-      allowInterim: true,
-      execute: () => h.onCloseHistory?.(),
-    };
-  }
-  if (h.onOpenHistory && has(['abrir historico', 'ver historico', 'mostrar historico', 'meus livros', 'livros recentes', 'historico de leitura', 'historico'])) {
-    return {
-      actionKey: 'hist-open',
-      actionLabel: 'Abrir histórico',
-      allowInterim: true,
-      execute: () => h.onOpenHistory?.(),
-    };
-  }
-  if ((h.onCloseSettings || h.onCloseTTSSettings) && has(['fechar configuracoes', 'fechar ajustes', 'fechar voz', 'fechar vozes', 'fechar configuracoes de voz', 'ocultar voz'])) {
-    return {
-      actionKey: 'settings-close',
-      actionLabel: 'Fechar configurações',
-      allowInterim: true,
-      execute: () => (h.onCloseSettings || h.onCloseTTSSettings)?.(),
-    };
-  }
-  if (h.onOpenTTSSettings && has(['configurar voz', 'ajustar tom', 'mudar voz', 'trocar voz', 'abrir voz', 'opcoes de voz', 'configuracoes de voz', 'ajustar voz', 'tom da voz', 'voz do narrador'])) {
-    return {
-      actionKey: 'voice-settings-open',
-      actionLabel: 'Configurações de voz',
-      allowInterim: true,
-      execute: () => h.onOpenTTSSettings?.(),
-    };
-  }
-  if (h.onOpenSettings && has(['abrir configuracoes', 'configuracoes', 'abrir ajustes', 'ajustes', 'menu de configuracoes'])) {
-    return {
-      actionKey: 'settings-open',
-      actionLabel: 'Abrir configurações',
-      allowInterim: true,
-      execute: () => h.onOpenSettings?.(),
-    };
+  if (h.onToggleBookmark) {
+    addPhrases(
+      ['salvar marcador', 'adicionar marcador', 'criar marcador', 'marcar pagina', 'marcar esta pagina', 'novo marcador', 'salvar esta pagina', 'marcar'],
+      'bm-toggle',
+      'Marcar página',
+      () => h.onToggleBookmark?.(),
+      16
+    );
   }
 
-  // --- 8. BAR COLLAPSE / EXPAND ---
-  if (
-    h.onCollapseFooter &&
-    has([
-      'recolher barra', 'contrair barra', 'minimizar barra', 'ocultar barra', 'esconder barra', 'fechar barra',
-      'recolher player', 'contrair player', 'minimizar player', 'ocultar player', 'esconder player',
-      'recolher rodape', 'contrair rodape', 'ocultar rodape', 'esconder rodape',
-      'recolher controles', 'esconder controles', 'ocultar controles',
-    ])
-  ) {
-    return {
-      actionKey: 'bar-collapse',
-      actionLabel: 'Recolher barra',
-      allowInterim: true,
-      execute: () => h.onCollapseFooter?.(),
-    };
+  // --- 8. HISTORY & UNIFIED SETTINGS ---
+  if (h.onCloseHistory) {
+    addPhrases(
+      ['fechar historico', 'ocultar historico', 'esconder historico'],
+      'hist-close',
+      'Fechar histórico',
+      () => h.onCloseHistory?.(),
+      20
+    );
   }
-  if (
-    h.onExpandFooter &&
-    has([
-      'expandir barra', 'mostrar barra', 'exibir barra', 'abrir barra', 'revelar barra',
-      'expandir player', 'mostrar player', 'exibir player', 'revelar player',
-      'expandir rodape', 'mostrar rodape', 'exibir rodape',
-      'mostrar controles', 'exibir controles',
-    ])
-  ) {
-    return {
-      actionKey: 'bar-expand',
-      actionLabel: 'Mostrar barra',
-      allowInterim: true,
-      execute: () => h.onExpandFooter?.(),
-    };
+  if (h.onOpenHistory) {
+    addPhrases(
+      ['abrir historico', 'ver historico', 'mostrar historico', 'meus livros', 'livros recentes', 'historico de leitura', 'historico'],
+      'hist-open',
+      'Abrir histórico',
+      () => h.onOpenHistory?.(),
+      16
+    );
   }
-  if (h.onImmersiveMode && has(['modo imersivo', 'alternar barra', 'ocultar barras', 'mostrar barras'])) {
-    return {
-      actionKey: 'bar-toggle',
-      actionLabel: 'Alternar barra',
-      allowInterim: true,
-      execute: () => h.onImmersiveMode?.(),
-    };
+  if (h.onCloseSettings || h.onCloseTTSSettings) {
+    addPhrases(
+      ['fechar configuracoes', 'fechar ajustes', 'fechar voz', 'fechar vozes', 'fechar configuracoes de voz', 'ocultar voz'],
+      'settings-close',
+      'Fechar configurações',
+      () => (h.onCloseSettings || h.onCloseTTSSettings)?.(),
+      20
+    );
+  }
+  if (h.onOpenTTSSettings) {
+    addPhrases(
+      ['configurar voz', 'ajustar tom', 'mudar voz', 'trocar voz', 'abrir voz', 'opcoes de voz', 'configuracoes de voz', 'ajustar voz', 'tom da voz', 'voz do narrador'],
+      'voice-settings-open',
+      'Configurações de voz',
+      () => h.onOpenTTSSettings?.(),
+      20
+    );
+  }
+  if (h.onOpenSettings) {
+    addPhrases(
+      ['abrir configuracoes', 'configuracoes', 'abrir ajustes', 'ajustes', 'menu de configuracoes'],
+      'settings-open',
+      'Abrir configurações',
+      () => h.onOpenSettings?.(),
+      16
+    );
   }
 
-  // --- 9. SCREEN MODES (Word-boundary safe: NO bare "esc" substring!) ---
-  if (has(['sair da tela cheia', 'sair de tela cheia', 'sair da tela', 'fechar tela cheia', 'janela normal', 'voltar ao normal', 'desativar tela cheia'])) {
-    return {
-      actionKey: 'fs-exit',
-      actionLabel: 'Sair de tela cheia',
-      allowInterim: true,
-      execute: () => h.onExitFullScreen(),
-    };
+  // --- 9. BAR COLLAPSE / EXPAND ---
+  if (h.onCollapseFooter) {
+    addPhrases(
+      [
+        'recolher barra', 'contrair barra', 'minimizar barra', 'ocultar barra', 'esconder barra', 'fechar barra',
+        'recolher player', 'contrair player', 'minimizar player', 'ocultar player', 'esconder player',
+        'recolher rodape', 'contrair rodape', 'ocultar rodape', 'esconder rodape',
+        'recolher controles', 'esconder controles', 'ocultar controles',
+      ],
+      'bar-collapse',
+      'Recolher barra',
+      () => h.onCollapseFooter?.(),
+      20
+    );
   }
-  if (has(['tela cheia', 'modo tela cheia', 'ativar tela cheia', 'tela inteira', 'maximizar tela', 'ocupar tela'])) {
-    return {
-      actionKey: 'fs-enter',
-      actionLabel: 'Tela cheia',
-      allowInterim: true,
-      execute: () => h.onFullScreen(),
-    };
+  if (h.onExpandFooter) {
+    addPhrases(
+      [
+        'expandir barra', 'mostrar barra', 'exibir barra', 'abrir barra', 'revelar barra',
+        'expandir player', 'mostrar player', 'exibir player', 'revelar player',
+        'expandir rodape', 'mostrar rodape', 'exibir rodape',
+        'mostrar controles', 'exibir controles',
+      ],
+      'bar-expand',
+      'Mostrar barra',
+      () => h.onExpandFooter?.(),
+      20
+    );
   }
-  if (has(['ajustar tela', 'ajustar a tela', 'ajuste de tela', 'tamanho normal', 'resetar zoom', 'caber na tela', 'enquadrar'])) {
-    return {
-      actionKey: 'fit-screen',
-      actionLabel: 'Ajustar à tela',
-      allowInterim: true,
-      execute: () => h.onFitScreen(),
-    };
+  if (h.onImmersiveMode) {
+    addPhrases(
+      ['modo imersivo', 'alternar barra', 'ocultar barras', 'mostrar barras'],
+      'bar-toggle',
+      'Alternar barra',
+      () => h.onImmersiveMode?.(),
+      18
+    );
   }
 
   // --- 10. FONT SIZE & ZOOM ---
-  if (h.onIncreaseFontSize && has(['aumentar fonte', 'letra maior', 'fonte maior', 'aumentar texto', 'texto maior', 'aumentar letra', 'letra grande'])) {
-    return {
-      actionKey: 'font-up',
-      actionLabel: 'Aumentar fonte',
-      allowInterim: true,
-      execute: () => h.onIncreaseFontSize?.(),
-    };
+  if (h.onIncreaseFontSize) {
+    addPhrases(
+      ['aumentar fonte', 'letra maior', 'fonte maior', 'aumentar texto', 'texto maior', 'aumentar letra', 'letra grande'],
+      'font-up',
+      'Aumentar fonte',
+      () => h.onIncreaseFontSize?.(),
+      18
+    );
   }
-  if (h.onDecreaseFontSize && has(['diminuir fonte', 'letra menor', 'fonte menor', 'diminuir texto', 'texto menor', 'diminuir letra', 'letra pequena'])) {
-    return {
-      actionKey: 'font-down',
-      actionLabel: 'Diminuir fonte',
-      allowInterim: true,
-      execute: () => h.onDecreaseFontSize?.(),
-    };
+  if (h.onDecreaseFontSize) {
+    addPhrases(
+      ['diminuir fonte', 'letra menor', 'fonte menor', 'diminuir texto', 'texto menor', 'diminuir letra', 'letra pequena'],
+      'font-down',
+      'Diminuir fonte',
+      () => h.onDecreaseFontSize?.(),
+      18
+    );
   }
-  if (has(['aumentar zoom', 'mais zoom', 'aproximar', 'ampliar', 'zoom in', 'dar zoom'])) {
-    return {
-      actionKey: 'zoom-in',
-      actionLabel: 'Aumentar zoom',
-      allowInterim: true,
-      execute: () => h.onZoomIn(),
-    };
-  }
-  if (has(['diminuir zoom', 'menos zoom', 'afastar', 'reduzir zoom', 'zoom out', 'tirar zoom'])) {
-    return {
-      actionKey: 'zoom-out',
-      actionLabel: 'Diminuir zoom',
-      allowInterim: true,
-      execute: () => h.onZoomOut(),
-    };
-  }
+  addPhrases(
+    ['aumentar zoom', 'mais zoom', 'aproximar', 'ampliar', 'zoom in', 'dar zoom'],
+    'zoom-in',
+    'Aumentar zoom',
+    () => h.onZoomIn(),
+    16
+  );
+  addPhrases(
+    ['diminuir zoom', 'menos zoom', 'afastar', 'reduzir zoom', 'zoom out', 'tirar zoom'],
+    'zoom-out',
+    'Diminuir zoom',
+    () => h.onZoomOut(),
+    16
+  );
 
   // --- 11. SPEED CONTROLS ---
-  if (has(['aumentar velocidade', 'mais rapido', 'acelerar', 'agilizar', 'aumentar ritmo', 'falar mais rapido', 'fala mais rapido', 'leitura mais rapida'])) {
-    return {
-      actionKey: 'speed-up',
-      actionLabel: 'Mais rápido',
-      allowInterim: true,
-      execute: () => h.onIncreaseSpeed(),
-    };
+  addPhrases(
+    ['aumentar velocidade', 'mais rapido', 'acelerar', 'agilizar', 'aumentar ritmo', 'falar mais rapido', 'fala mais rapido', 'leitura mais rapida'],
+    'speed-up',
+    'Mais rápido',
+    () => h.onIncreaseSpeed(),
+    18
+  );
+  addPhrases(
+    ['diminuir velocidade', 'mais devagar', 'desacelerar', 'reduzir ritmo', 'reduzir velocidade', 'falar mais devagar', 'fala mais devagar', 'mais lento'],
+    'speed-down',
+    'Mais devagar',
+    () => h.onDecreaseSpeed(),
+    18
+  );
+
+  // --- 12. PARAGRAPH NAVIGATION ---
+  if (h.onNextParagraph) {
+    addPhrases(
+      ['proximo paragrafo', 'avancar paragrafo', 'seguir paragrafo', 'pular paragrafo', 'outro paragrafo', 'paragrafo seguinte', 'ir para proximo paragrafo'],
+      'para-next',
+      'Próximo parágrafo',
+      () => h.onNextParagraph?.(),
+      24
+    );
   }
-  if (has(['diminuir velocidade', 'mais devagar', 'desacelerar', 'reduzir ritmo', 'reduzir velocidade', 'falar mais devagar', 'fala mais devagar', 'mais lento'])) {
-    return {
-      actionKey: 'speed-down',
-      actionLabel: 'Mais devagar',
-      allowInterim: true,
-      execute: () => h.onDecreaseSpeed(),
-    };
+  if (h.onPrevParagraph) {
+    addPhrases(
+      ['paragrafo anterior', 'voltar paragrafo', 'recuar paragrafo', 'retornar paragrafo', 'repetir paragrafo', 'releia o paragrafo', 'reler paragrafo'],
+      'para-prev',
+      'Parágrafo anterior',
+      () => h.onPrevParagraph?.(),
+      24
+    );
   }
 
-  // --- 12. PARAGRAPH NAVIGATION (Strictly before generic Next/Prev Page!) ---
-  if (
-    h.onNextParagraph &&
-    has([
-      'proximo paragrafo', 'avancar paragrafo', 'seguir paragrafo', 'pular paragrafo',
-      'outro paragrafo', 'paragrafo seguinte', 'ir para proximo paragrafo',
-    ])
-  ) {
-    return {
-      actionKey: 'para-next',
-      actionLabel: 'Próximo parágrafo',
-      allowInterim: true,
-      execute: () => h.onNextParagraph?.(),
-    };
-  }
-  if (
-    h.onPrevParagraph &&
-    has([
-      'paragrafo anterior', 'voltar paragrafo', 'recuar paragrafo', 'retornar paragrafo',
-      'repetir paragrafo', 'releia o paragrafo', 'reler paragrafo',
-    ])
-  ) {
-    return {
-      actionKey: 'para-prev',
-      actionLabel: 'Parágrafo anterior',
-      allowInterim: true,
-      execute: () => h.onPrevParagraph?.(),
-    };
-  }
-
-  // --- 13. PLAYBACK CONTROLS (High Priority & Instant Interim Response) ---
-  if (has(['parar leitura', 'encerrar leitura', 'cancelar leitura', 'stop reading', 'parar tudo', 'resetar leitura', 'zerar leitura'])) {
-    return {
-      actionKey: 'tts-stop',
-      actionLabel: 'Parar leitura',
-      allowInterim: true,
-      execute: () => h.onStop(),
-    };
-  }
-  if (has(['pausar', 'pausa', 'dar pausa', 'pausar leitura', 'parar', 'interromper', 'silenciar', 'silencio', 'pause', 'stop', 'espera', 'aguarda'])) {
-    return {
-      actionKey: 'tts-pause',
-      actionLabel: 'Pausar',
-      allowInterim: true,
-      execute: () => h.onPause(),
-    };
-  }
-  if (has(['ler', 'leia', 'continuar', 'continuar leitura', 'tocar', 'reproduzir', 'iniciar', 'iniciar leitura', 'retomar', 'retomar leitura', 'prosseguir', 'comecar', 'comecar a ler', 'play', 'volta a ler', 'voltar a ler'])) {
-    return {
-      actionKey: 'tts-resume',
-      actionLabel: 'Ler / Continuar',
-      allowInterim: true,
-      execute: () => h.onResume(),
-    };
-  }
+  // --- 13. PLAYBACK CONTROLS ---
+  addPhrases(
+    ['parar leitura', 'encerrar leitura', 'cancelar leitura', 'stop reading', 'parar tudo', 'resetar leitura', 'zerar leitura'],
+    'tts-stop',
+    'Parar leitura',
+    () => h.onStop(),
+    22
+  );
+  addPhrases(
+    ['pausar leitura', 'pausar', 'pausa', 'dar pausa', 'parar', 'interromper', 'silenciar', 'silencio', 'pause', 'stop', 'espera', 'aguarda'],
+    'tts-pause',
+    'Pausar',
+    () => h.onPause(),
+    14
+  );
+  addPhrases(
+    ['continuar leitura', 'iniciar leitura', 'retomar leitura', 'comecar a ler', 'volta a ler', 'voltar a ler', 'ler', 'leia', 'continuar', 'tocar', 'reproduzir', 'iniciar', 'retomar', 'prosseguir', 'comecar', 'play'],
+    'tts-resume',
+    'Ler / Continuar',
+    () => h.onResume(),
+    14
+  );
 
   // --- 14. PAGE / CHAPTER NAVIGATION ---
-  if (
-    has([
-      'proxima pagina', 'avancar pagina', 'pagina seguinte', 'virar pagina', 'virar a pagina',
-      'passar pagina', 'passa a pagina', 'proximo capitulo', 'avancar capitulo',
-      'proxima', 'proximo', 'avancar', 'seguir', 'ir para frente', 'vai pra frente',
-    ])
-  ) {
-    return {
-      actionKey: 'page-next',
-      actionLabel: 'Próxima página',
-      allowInterim: true,
-      execute: () => h.onNextPage(),
-    };
-  }
-  if (
-    has([
-      'pagina anterior', 'voltar pagina', 'voltar a pagina', 'volta a pagina', 'recuar pagina',
-      'capitulo anterior', 'voltar capitulo', 'anterior', 'voltar', 'retornar', 'recuar',
-    ])
-  ) {
-    return {
-      actionKey: 'page-prev',
-      actionLabel: 'Página anterior',
-      allowInterim: true,
-      execute: () => h.onPrevPage(),
-    };
-  }
+  addPhrases(
+    ['proxima pagina', 'avancar pagina', 'pagina seguinte', 'virar pagina', 'virar a pagina', 'passar pagina', 'passa a pagina', 'proximo capitulo', 'avancar capitulo', 'ir para frente', 'vai pra frente', 'proxima', 'proximo', 'avancar', 'seguir'],
+    'page-next',
+    'Próxima página',
+    () => h.onNextPage(),
+    14
+  );
+  addPhrases(
+    ['pagina anterior', 'voltar pagina', 'voltar a pagina', 'volta a pagina', 'recuar pagina', 'capitulo anterior', 'voltar capitulo', 'anterior', 'voltar', 'retornar', 'recuar'],
+    'page-prev',
+    'Página anterior',
+    () => h.onPrevPage(),
+    14
+  );
 
-  return null;
+  if (candidates.length === 0) return null;
+
+  // Sort to pick the LATEST command spoken in the transcript;
+  // when two commands end at the same position (e.g. "sair do modo tv" vs "modo tv"),
+  // prefer the LONGER (more specific) phrase, then higher priority.
+  candidates.sort((a, b) => {
+    if (b.end !== a.end) return b.end - a.end;
+    if (b.length !== a.length) return b.length - a.length;
+    return b.priority - a.priority;
+  });
+
+  return candidates[0];
 }

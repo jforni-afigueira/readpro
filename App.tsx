@@ -95,7 +95,7 @@ const App: React.FC = () => {
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [isTVMode, setIsTVMode] = useState(false);
   const [showTVOverlay, setShowTVOverlay] = useState(false);
-  const [needsTVFullscreenTap, setNeedsTVFullscreenTap] = useState(false);
+  const [fullscreenPromptReason, setFullscreenPromptReason] = useState<'tv' | 'fullscreen' | null>(null);
 
   const openSettings = useCallback((tab: SettingsTab = 'visual') => {
     setSettingsTab(tab);
@@ -103,7 +103,7 @@ const App: React.FC = () => {
   }, []);
   const tvOverlayTimerRef = useRef<number | null>(null);
   const isTVModeRef = useRef(false);
-  const tvEnteredFullscreenRef = useRef(false);
+  const tvConfigRef = useRef<TVModeConfig>(DEFAULT_TV_MODE_CONFIG);
   const preTvSnapshotRef = useRef<{
     fontSizeScale: number;
     scale: number;
@@ -142,6 +142,10 @@ const App: React.FC = () => {
   useEffect(() => {
     isTVModeRef.current = isTVMode;
   }, [isTVMode]);
+
+  useEffect(() => {
+    tvConfigRef.current = tvConfig;
+  }, [tvConfig]);
   const [historyCount, setHistoryCount] = useState(0);
   const [historyToast, setHistoryToast] = useState<string | null>(null);
   const historyToastTimerRef = useRef<number | null>(null);
@@ -435,15 +439,68 @@ const App: React.FC = () => {
     setScale(computeFitScale(pdfBaseWidthRef.current));
   }, [computeFitScale]);
   
-  const toggleFullScreen = useCallback(() => {
-    if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen().catch((err) => {
-        console.error(`Error enabling full-screen mode: ${err.message} (${err.name})`);
-      });
-    } else {
-      document.exitFullscreen();
+  const isBrowserF11Fullscreen = () =>
+    !document.fullscreenElement &&
+    typeof window !== 'undefined' &&
+    window.screen &&
+    window.innerHeight >= window.screen.height - 2 &&
+    window.innerWidth >= window.screen.width - 2;
+
+  const requestFullscreenSafe = useCallback((reason: 'tv' | 'fullscreen') => {
+    if (document.fullscreenElement || isBrowserF11Fullscreen()) {
+      setFullscreenPromptReason(null);
+      return;
+    }
+    const el = document.documentElement as any;
+    const req = el.requestFullscreen || el.webkitRequestFullscreen;
+    if (!req) {
+      setFullscreenPromptReason(reason);
+      return;
+    }
+    try {
+      const result = req.call(el);
+      if (result && typeof result.then === 'function') {
+        result
+          .then(() => {
+            setFullscreenPromptReason(null);
+          })
+          .catch(() => {
+            // Browser requires direct user gesture (common when triggered via voice)
+            setFullscreenPromptReason(reason);
+          });
+      }
+    } catch {
+      setFullscreenPromptReason(reason);
     }
   }, []);
+
+  const exitFullscreenSafe = useCallback(() => {
+    setFullscreenPromptReason(null);
+    const doc = document as any;
+    if (document.fullscreenElement || doc.webkitFullscreenElement) {
+      const exitFn = document.exitFullscreen || doc.webkitExitFullscreen;
+      if (exitFn) {
+        try {
+          const res = exitFn.call(document);
+          if (res && typeof res.catch === 'function') res.catch(() => {});
+        } catch {}
+      }
+      return true;
+    }
+    if (isBrowserF11Fullscreen()) {
+      showToast('Pressione F11 para sair da tela cheia do navegador.', 3000);
+      return false;
+    }
+    return false;
+  }, [showToast]);
+
+  const toggleFullScreen = useCallback(() => {
+    if (!document.fullscreenElement && !(document as any).webkitFullscreenElement) {
+      requestFullscreenSafe('fullscreen');
+    } else {
+      exitFullscreenSafe();
+    }
+  }, [requestFullscreenSafe, exitFullscreenSafe]);
 
   const flashTVOverlay = useCallback(() => {
     if (!isTVModeRef.current) return;
@@ -453,41 +510,43 @@ const App: React.FC = () => {
     }
     tvOverlayTimerRef.current = window.setTimeout(() => {
       setShowTVOverlay(false);
-    }, 3000);
+    }, 3500);
   }, []);
 
   const exitTVMode = useCallback(() => {
-    if (!isTVModeRef.current) return;
+    const wasInTV = isTVModeRef.current;
     isTVModeRef.current = false;
-    tvEnteredFullscreenRef.current = false;
     setIsTVMode(false);
     setShowTVOverlay(false);
-    setNeedsTVFullscreenTap(false);
+    setFullscreenPromptReason(null);
     if (tvOverlayTimerRef.current) {
       clearTimeout(tvOverlayTimerRef.current);
       tvOverlayTimerRef.current = null;
     }
 
-    if (document.fullscreenElement) {
-      document.exitFullscreen().catch(() => {});
-    }
+    // Always exit fullscreen too when leaving TV mode or when user says "voltar ao normal"
+    const exitedFs = exitFullscreenSafe();
 
-    const snap = preTvSnapshotRef.current;
-    if (snap) {
-      setFontSizeScale(snap.fontSizeScale);
-      setScale(snap.scale);
-      setRemoveEpubBackground(snap.removeEpubBackground);
-      setIsFooterCollapsed(snap.isFooterCollapsed);
-      setTheme(snap.theme);
-      preTvSnapshotRef.current = null;
+    if (wasInTV) {
+      const snap = preTvSnapshotRef.current;
+      if (snap) {
+        setFontSizeScale(snap.fontSizeScale);
+        setScale(snap.scale);
+        setRemoveEpubBackground(snap.removeEpubBackground);
+        setIsFooterCollapsed(snap.isFooterCollapsed);
+        setTheme(snap.theme);
+        preTvSnapshotRef.current = null;
+      }
+      showToast('Modo TV desativado — configurações restauradas.');
+    } else if (exitedFs) {
+      showToast('Tela cheia desativada.');
     }
-    showToast('Modo TV desativado — configurações restauradas.');
-  }, [showToast]);
+  }, [exitFullscreenSafe, showToast]);
 
   const activateTVMode = useCallback((overrideConfig?: TVModeConfig) => {
-    const cfg = overrideConfig || tvConfig;
+    const cfg = overrideConfig || tvConfigRef.current;
 
-    // Save current reading settings once so exiting TV mode restores everything cleanly
+    // Save current reading settings once so exiting TV mode always restores original state
     if (!isTVModeRef.current) {
       preTvSnapshotRef.current = {
         fontSizeScale,
@@ -500,20 +559,10 @@ const App: React.FC = () => {
 
     isTVModeRef.current = true;
     setIsTVMode(true);
-    setNeedsTVFullscreenTap(false);
+    setFullscreenPromptReason(null);
 
-    if (cfg.useFullScreen && !document.fullscreenElement && document.documentElement.requestFullscreen) {
-      document.documentElement
-        .requestFullscreen()
-        .then(() => {
-          tvEnteredFullscreenRef.current = true;
-          setNeedsTVFullscreenTap(false);
-        })
-        .catch(() => {
-          // Browsers block requestFullscreen() from asynchronous voice commands (requires user gesture)
-          tvEnteredFullscreenRef.current = false;
-          setNeedsTVFullscreenTap(true);
-        });
+    if (cfg.useFullScreen) {
+      requestFullscreenSafe('tv');
     }
 
     if (cfg.collapseBar) {
@@ -544,8 +593,8 @@ const App: React.FC = () => {
     }
 
     flashTVOverlay();
-    showToast('Modo TV ativado — mova o mouse ou pressione Esc para sair.', 2800);
-  }, [tvConfig, fontSizeScale, scale, removeEpubBackground, isFooterCollapsed, theme, format, flashTVOverlay, showToast]);
+    showToast('Modo TV ativado — pressione Esc ou diga "Sair do modo TV" para voltar.', 2800);
+  }, [fontSizeScale, scale, removeEpubBackground, isFooterCollapsed, theme, format, requestFullscreenSafe, flashTVOverlay, showToast]);
 
   const handleQuickToggleTVMode = useCallback(() => {
     if (isTVModeRef.current) {
@@ -555,29 +604,34 @@ const App: React.FC = () => {
     }
   }, [activateTVMode, exitTVMode]);
 
-  // Sync fullscreen state with browser events; automatically restore settings if user leaves fullscreen via Esc
+  // Sync fullscreen state with browser events; if user exits fullscreen (e.g. via Esc) while in TV Mode with useFullScreen, restore cleanly
   useEffect(() => {
     const handler = () => {
-      const nowFull = !!document.fullscreenElement;
+      const nowFull = !!(document.fullscreenElement || (document as any).webkitFullscreenElement);
       setIsFullScreen(nowFull);
       if (nowFull) {
-        setNeedsTVFullscreenTap(false);
-      }
-      if (!nowFull && isTVModeRef.current && tvEnteredFullscreenRef.current) {
+        setFullscreenPromptReason(null);
+      } else if (isTVModeRef.current && tvConfigRef.current.useFullScreen) {
         exitTVMode();
       }
     };
     document.addEventListener('fullscreenchange', handler);
-    return () => document.removeEventListener('fullscreenchange', handler);
+    document.addEventListener('webkitfullscreenchange', handler);
+    return () => {
+      document.removeEventListener('fullscreenchange', handler);
+      document.removeEventListener('webkitfullscreenchange', handler);
+    };
   }, [exitTVMode]);
 
-  // Show discreet TV exit overlay briefly on pointer move while in TV Mode
+  // Show discreet TV exit overlay briefly on mouse move OR touch (desktop + mobile!)
   useEffect(() => {
     if (!isTVMode) return;
-    const onMove = () => flashTVOverlay();
-    window.addEventListener('mousemove', onMove, { passive: true });
+    const onInteract = () => flashTVOverlay();
+    window.addEventListener('mousemove', onInteract, { passive: true });
+    window.addEventListener('touchstart', onInteract, { passive: true });
     return () => {
-      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mousemove', onInteract);
+      window.removeEventListener('touchstart', onInteract);
       if (tvOverlayTimerRef.current) {
         clearTimeout(tvOverlayTimerRef.current);
       }
@@ -636,9 +690,12 @@ const App: React.FC = () => {
           setIsBookmarksOpen(false);
         } else if (isHistoryOpen) {
           setIsHistoryOpen(false);
-        } else if (isTVMode) {
+        } else if (isTVModeRef.current) {
           e.preventDefault();
           exitTVMode();
+        } else if (document.fullscreenElement) {
+          e.preventDefault();
+          exitFullscreenSafe();
         } else if (tts.state.isPlaying || tts.state.isPaused) {
           e.preventDefault();
           tts.stop();
@@ -738,15 +795,13 @@ const App: React.FC = () => {
       }
     },
     onFitScreen: handleFitScreen,
-    onFullScreen: () => { 
-        if(!document.fullscreenElement) toggleFullScreen(); 
-    },
-    onExitFullScreen: () => { 
-        if (isTVMode) {
-          exitTVMode();
-        } else if (document.fullscreenElement) {
-          toggleFullScreen();
-        }
+    onFullScreen: () => requestFullscreenSafe('fullscreen'),
+    onExitFullScreen: () => {
+      if (isTVModeRef.current) {
+        exitTVMode();
+      } else {
+        exitFullscreenSafe();
+      }
     },
 
     // History & Unified Settings Voice Commands
@@ -905,28 +960,24 @@ const App: React.FC = () => {
         onExitTVMode={exitTVMode}
       />
 
-      {/* One-Click Fullscreen Prompt when TV Mode was activated via voice (browser gesture policy) */}
-      {isTVMode && needsTVFullscreenTap && !isFullScreen && (
+      {/* One-Click Fullscreen Prompt when Fullscreen/TV Mode was triggered via voice (browser user-gesture policy) */}
+      {fullscreenPromptReason && !isFullScreen && (
         <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[70] flex items-center gap-1.5 rounded-full px-3 py-1.5 bg-amber-500 text-stone-950 shadow-2xl text-xs font-bold animate-in fade-in slide-in-from-top-2 duration-200 no-double-click">
           <button
             type="button"
-            onClick={() => {
-              document.documentElement
-                .requestFullscreen()
-                .then(() => {
-                  tvEnteredFullscreenRef.current = true;
-                  setNeedsTVFullscreenTap(false);
-                })
-                .catch(() => setNeedsTVFullscreenTap(false));
-            }}
+            onClick={() => requestFullscreenSafe(fullscreenPromptReason)}
             className="flex items-center gap-1.5 hover:opacity-80 transition cursor-pointer"
           >
             <Maximize size={14} />
-            <span>Toque aqui ou aperte F11 para ocultar a barra do navegador</span>
+            <span>
+              {fullscreenPromptReason === 'tv'
+                ? 'Toque aqui ou aperte F11 para ocultar a barra do navegador'
+                : 'Toque aqui ou aperte F11 para entrar em Tela Cheia'}
+            </span>
           </button>
           <button
             type="button"
-            onClick={() => setNeedsTVFullscreenTap(false)}
+            onClick={() => setFullscreenPromptReason(null)}
             className="p-0.5 rounded-full hover:bg-black/15 transition"
             aria-label="Dispensar aviso de tela cheia"
           >
