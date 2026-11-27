@@ -13,13 +13,15 @@ import { HistoryDrawer } from './components/HistoryDrawer';
 import { useSmartTTS } from './hooks/useSmartTTS';
 import { useVoiceCommands } from './hooks/useVoiceCommands';
 import { useBookmarks } from './hooks/useBookmarks';
+import { useWakeLock } from './hooks/useWakeLock';
+import { useSleepTimer } from './hooks/useSleepTimer';
 import { DocFormat, ReadingTheme } from './types';
 import { 
   getLastReadBook, 
   saveBookToHistory, 
   updateReadingProgress, 
   loadBookFromHistory,
-  getAllHistory 
+  getHistoryCount 
 } from './utils/indexedDBStorage';
 
 const App: React.FC = () => {
@@ -64,8 +66,27 @@ const App: React.FC = () => {
     } catch {}
   }, []);
 
+  const [removeEpubBackground, setRemoveEpubBackground] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('leitor_epub_remove_bg') === 'true';
+    } catch {}
+    return false;
+  });
+
+  const handleToggleRemoveEpubBackground = useCallback(() => {
+    setRemoveEpubBackground(prev => {
+      const next = !prev;
+      try {
+        localStorage.setItem('leitor_epub_remove_bg', String(next));
+      } catch {}
+      return next;
+    });
+  }, []);
+
   // View States & Modals
-  const [scale, setScale] = useState(1.5);
+  const [scale, setScale] = useState(1.25);
+  const pdfBaseWidthRef = useRef<number | null>(null);
+  const savedCharOffsetRef = useRef<number>(0);
   const [isFullScreen, setIsFullScreen] = useState(false);
   const [isFooterCollapsed, setIsFooterCollapsed] = useState(false);
   const [isHelpOpen, setIsHelpOpen] = useState(false);
@@ -80,6 +101,9 @@ const App: React.FC = () => {
   const lastTouchStartNavigatedTimeRef = useRef(0);
 
   const tts = useSmartTTS();
+
+  // Keep mobile screen awake while narrating so OS doesn't suspend Web Speech API
+  useWakeLock(tts.state.isPlaying && !tts.state.isPaused);
 
   // Bookmarks management
   const {
@@ -106,20 +130,28 @@ const App: React.FC = () => {
     }, duration);
   }, []);
 
-  // Update history count
+  const sleepTimer = useSleepTimer(() => {
+    if (tts.state.isPlaying) {
+      tts.pause();
+    }
+    showToast('Temporizador de sono concluído. Leitura pausada.');
+  });
+
+  // Update history count in O(1) without loading PDF/EPUB blobs into memory
   const refreshHistoryCount = useCallback(async () => {
     try {
-      const all = await getAllHistory();
-      setHistoryCount(all.length);
+      const count = await getHistoryCount();
+      setHistoryCount(count);
     } catch {}
   }, []);
 
-  // 1. Restore last read book and page on mount
+  // 1. Restore last read book, page, and exact character position on mount
   useEffect(() => {
     const restoreLastSession = async () => {
       try {
         const lastSession = await getLastReadBook();
         if (lastSession && lastSession.file) {
+          savedCharOffsetRef.current = lastSession.meta.charOffset || 0;
           setFile(lastSession.file);
           setFileName(lastSession.meta.fileName);
           setFormat(lastSession.meta.fileType);
@@ -137,14 +169,24 @@ const App: React.FC = () => {
     restoreLastSession();
   }, [refreshHistoryCount, showToast]);
 
-  // 2. Automatically save reading progress when page changes
+  // 2. Automatically save lightweight reading progress when page changes (no blob rewrite!)
   useEffect(() => {
     if (fileName && currentPage > 0) {
-      updateReadingProgress(fileName, currentPage, totalPages).then(() => {
-        refreshHistoryCount();
-      });
+      updateReadingProgress(fileName, currentPage, totalPages);
     }
-  }, [fileName, currentPage, totalPages, refreshHistoryCount]);
+  }, [fileName, currentPage, totalPages]);
+
+  // 2.5 Periodically persist exact charOffset within the page/chapter while reading or paused
+  useEffect(() => {
+    if (!fileName || currentPage <= 0) return;
+    if (!tts.state.isPlaying && !tts.state.isPaused) return;
+
+    const timer = window.setTimeout(() => {
+      updateReadingProgress(fileName, currentPage, totalPages, tts.currentGlobalIndex);
+    }, 1500);
+
+    return () => clearTimeout(timer);
+  }, [fileName, currentPage, totalPages, tts.currentGlobalIndex, tts.state.isPlaying, tts.state.isPaused]);
 
   // Extract text snippet from current page
   const getCurrentPageSnippet = useCallback(() => {
@@ -155,6 +197,8 @@ const App: React.FC = () => {
 
   const handleFile = useCallback((f: File) => {
     tts.stop();
+    savedCharOffsetRef.current = 0;
+    pdfBaseWidthRef.current = null;
     setFile(f);
     setFileName(f.name);
     setCurrentPage(1);
@@ -163,10 +207,10 @@ const App: React.FC = () => {
     const ext = f.name.split('.').pop()?.toLowerCase();
     if (ext === 'pdf') {
       setFormat('pdf');
-      saveBookToHistory(f, 1, 0).then(() => refreshHistoryCount());
+      saveBookToHistory(f, 1, 0, 0).then(() => refreshHistoryCount());
     } else if (ext === 'epub') {
       setFormat('epub');
-      saveBookToHistory(f, 1, 0).then(() => refreshHistoryCount());
+      saveBookToHistory(f, 1, 0, 0).then(() => refreshHistoryCount());
     } else {
       alert("Formato inválido. Por favor, carregue um arquivo PDF ou EPUB.");
     }
@@ -183,9 +227,11 @@ const App: React.FC = () => {
   // Load a book selected from History Drawer
   const handleSelectBookFromHistory = useCallback(async (bookId: string) => {
     tts.stop();
+    pdfBaseWidthRef.current = null;
     try {
       const bookData = await loadBookFromHistory(bookId);
       if (bookData && bookData.file) {
+        savedCharOffsetRef.current = bookData.meta.charOffset || 0;
         setFile(bookData.file);
         setFileName(bookData.meta.fileName);
         setFormat(bookData.meta.fileType);
@@ -208,6 +254,7 @@ const App: React.FC = () => {
   const handlePageJump = useCallback((page: number) => {
     if (totalPages === 0 && page === 1) {
        tts.stop();
+       savedCharOffsetRef.current = 0;
        setCurrentPage(1);
        return;
     }
@@ -215,10 +262,14 @@ const App: React.FC = () => {
       const target = Math.max(1, Math.min(page, totalPages));
       if (target !== currentPage) {
         tts.stop();
+        savedCharOffsetRef.current = 0;
         setCurrentPage(target);
+        if (fileName) {
+          updateReadingProgress(fileName, target, totalPages, 0);
+        }
       }
     }
-  }, [totalPages, currentPage, tts]);
+  }, [totalPages, currentPage, tts, fileName]);
 
   const handleGlobalDoubleClick = useCallback((e: React.MouseEvent) => {
     // Prevent mouse double clicks synthesized from double taps on mobile
@@ -300,8 +351,13 @@ const App: React.FC = () => {
     } else if (tts.state.isPaused) {
       tts.resume();
     } else if (tts.totalLength > 0) {
-      // Uses the page/chapter text and auto-advance callback registered by PDFViewer / EpubViewer
-      tts.play(undefined, 0);
+      // Resume from saved offset if restoring a session on this page/chapter, otherwise start at 0
+      const resumeOffset =
+        savedCharOffsetRef.current > 0 && savedCharOffsetRef.current < tts.totalLength - 10
+          ? savedCharOffsetRef.current
+          : 0;
+      savedCharOffsetRef.current = 0;
+      tts.play(undefined, resumeOffset);
     } else {
       const bridge = document.getElementById('pdf-data-bridge');
       const text = bridge?.getAttribute('data-text') || "";
@@ -312,9 +368,23 @@ const App: React.FC = () => {
   }, [tts]);
 
   // --- View Control Handlers ---
-  const handleZoomIn = useCallback(() => setScale(s => Math.min(s + 0.25, 4.0)), []);
-  const handleZoomOut = useCallback(() => setScale(s => Math.max(s - 0.25, 0.5)), []);
-  const handleFitScreen = useCallback(() => setScale(1.2), []);
+  const computeFitScale = useCallback((baseWidth: number | null) => {
+    if (!baseWidth || baseWidth <= 0) return 1.2;
+    const availableWidth = Math.max(280, Math.min(window.innerWidth - 28, 960));
+    const ideal = availableWidth / baseWidth;
+    return Math.round(Math.max(0.55, Math.min(ideal, 1.8)) * 20) / 20;
+  }, []);
+
+  const handlePdfPageMetrics = useCallback((baseWidth: number) => {
+    pdfBaseWidthRef.current = baseWidth;
+    setScale(computeFitScale(baseWidth));
+  }, [computeFitScale]);
+
+  const handleZoomIn = useCallback(() => setScale(s => Math.min(Number((s + 0.2).toFixed(2)), 4.0)), []);
+  const handleZoomOut = useCallback(() => setScale(s => Math.max(Number((s - 0.2).toFixed(2)), 0.5)), []);
+  const handleFitScreen = useCallback(() => {
+    setScale(computeFitScale(pdfBaseWidthRef.current));
+  }, [computeFitScale]);
   
   const toggleFullScreen = useCallback(() => {
     if (!document.fullscreenElement) {
@@ -630,6 +700,7 @@ const App: React.FC = () => {
             tts={tts} 
             currentPage={currentPage}
             onPageChange={onPageChange}
+            onPageMetrics={handlePdfPageMetrics}
             scale={scale}
             theme={theme}
           />
@@ -646,6 +717,8 @@ const App: React.FC = () => {
             fontSizeScale={fontSizeScale}
             onThemeChange={handleThemeChange}
             onFontSizeScaleChange={handleFontSizeScaleChange}
+            removePageBackground={removeEpubBackground}
+            onToggleRemovePageBackground={handleToggleRemoveEpubBackground}
           />
         )}
       </main>
@@ -671,6 +744,7 @@ const App: React.FC = () => {
            onToggleBookmark={() => toggleCurrentPageBookmark(getCurrentPageSnippet())}
            onOpenBookmarks={() => setIsBookmarksOpen(true)}
            onOpenTTSSettings={() => setIsTTSSettingsOpen(true)}
+           sleepTimer={sleepTimer}
            scale={scale}
            onZoomIn={handleZoomIn}
            onZoomOut={handleZoomOut}
@@ -682,6 +756,8 @@ const App: React.FC = () => {
            onThemeChange={handleThemeChange}
            fontSizeScale={fontSizeScale}
            onFontSizeScaleChange={handleFontSizeScaleChange}
+           removeEpubBackground={removeEpubBackground}
+           onToggleRemoveEpubBackground={handleToggleRemoveEpubBackground}
            isCollapsed={isFooterCollapsed}
            onToggleCollapse={() => setIsFooterCollapsed(prev => !prev)}
         />

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { ThemeMode } from '../types';
 
@@ -19,6 +19,35 @@ export const PageNavigator: React.FC<PageNavigatorProps> = ({
   onNextPage,
   onPageChange,
 }) => {
+  const [isEditing, setIsEditing] = useState(false);
+  const [inputVal, setInputVal] = useState(currentPage.toString());
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!isEditing) {
+      setInputVal(currentPage.toString());
+    }
+  }, [currentPage, isEditing]);
+
+  useEffect(() => {
+    if (isEditing) {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    }
+  }, [isEditing]);
+
+  const commitJump = () => {
+    setIsEditing(false);
+    const parsed = parseInt(inputVal, 10);
+    if (!isNaN(parsed) && onPageChange) {
+      const clamped = totalPages > 0 ? Math.max(1, Math.min(parsed, totalPages)) : Math.max(1, parsed);
+      onPageChange(clamped);
+      setInputVal(clamped.toString());
+    } else {
+      setInputVal(currentPage.toString());
+    }
+  };
+
   return (
     <div className="flex items-center gap-1">
       {/* Previous Page Button */}
@@ -39,18 +68,55 @@ export const PageNavigator: React.FC<PageNavigatorProps> = ({
         <ChevronLeft size={16} />
       </button>
 
-      {/* Page Display */}
-      <div className={`px-2.5 py-1 rounded-lg border text-xs font-semibold flex items-center gap-1 shadow-2xs ${
-        theme === 'dark'
-          ? 'bg-slate-800 text-slate-200 border-slate-700'
-          : theme === 'sepia'
-          ? 'bg-[#f4e6cf] text-[#4a3825] border-[#d8c5a6]'
-          : 'bg-slate-50 text-slate-700 border-slate-200'
-      }`}>
+      {/* Interactive Page Display / Direct Jump Input */}
+      <div
+        onClick={() => {
+          if (onPageChange && !isEditing) setIsEditing(true);
+        }}
+        className={`px-2 py-1 rounded-lg border text-xs font-semibold flex items-center gap-1 shadow-2xs transition ${
+          onPageChange ? 'cursor-pointer' : ''
+        } ${
+          theme === 'dark'
+            ? 'bg-slate-800 text-slate-200 border-slate-700 hover:border-blue-500/60'
+            : theme === 'sepia'
+            ? 'bg-[#f4e6cf] text-[#4a3825] border-[#d8c5a6] hover:border-[#8c6536]'
+            : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-blue-400'
+        }`}
+        title="Clique para digitar o número da página"
+      >
         <span>Pág.</span>
-        <span className="font-mono font-bold text-blue-600 dark:text-blue-400">
-          {currentPage}
-        </span>
+        {isEditing ? (
+          <input
+            ref={inputRef}
+            type="number"
+            min={1}
+            max={totalPages || undefined}
+            value={inputVal}
+            onChange={(e) => setInputVal(e.target.value)}
+            onBlur={commitJump}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                commitJump();
+              } else if (e.key === 'Escape') {
+                setIsEditing(false);
+                setInputVal(currentPage.toString());
+              }
+            }}
+            className={`w-11 text-center font-mono font-bold rounded px-0.5 outline-none ring-1 ${
+              theme === 'dark'
+                ? 'bg-slate-900 text-blue-400 ring-blue-500'
+                : theme === 'sepia'
+                ? 'bg-[#fbf5e8] text-[#4a3825] ring-[#8c6536]'
+                : 'bg-white text-blue-600 ring-blue-500'
+            }`}
+            aria-label="Ir para página número"
+          />
+        ) : (
+          <span className="font-mono font-bold text-blue-600 dark:text-blue-400 min-w-[1.25rem] text-center">
+            {currentPage}
+          </span>
+        )}
         <span className="opacity-40">/</span>
         <span className="font-mono opacity-80">{totalPages || 1}</span>
       </div>

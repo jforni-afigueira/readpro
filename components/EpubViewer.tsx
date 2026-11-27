@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import JSZip from 'jszip';
 import { 
-  BookOpen, List, ChevronLeft, ChevronRight, AlertCircle, Loader2
+  BookOpen, List, ChevronLeft, ChevronRight, AlertCircle, Loader2, Eraser
 } from 'lucide-react';
 import { SmartTTSHook, ReadingTheme } from '../types';
 
@@ -15,6 +15,8 @@ interface EpubViewerProps {
   fontSizeScale?: number;
   onThemeChange?: (theme: ReadingTheme) => void;
   onFontSizeScaleChange?: (scale: number) => void;
+  removePageBackground?: boolean;
+  onToggleRemovePageBackground?: () => void;
 }
 
 interface ChapterData {
@@ -53,6 +55,8 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
   fontSizeScale = 1.15,
   onThemeChange,
   onFontSizeScaleChange,
+  removePageBackground = false,
+  onToggleRemovePageBackground,
 }) => {
   const [loading, setLoading] = useState(true);
   const [loadingMsg, setLoadingMsg] = useState('Processando livro EPUB...');
@@ -482,7 +486,7 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
     }
   }, []);
 
-  const allHighlightClasses = ['bg-[#deb367]/60', 'text-[#241708]', 'bg-amber-500/35', 'text-amber-200', 'bg-amber-200/90', 'text-slate-950', 'bg-amber-300'];
+  const allHighlightClasses = ['epub-word-active', 'bg-[#deb367]/60', 'text-[#241708]', 'bg-amber-500/35', 'text-amber-200', 'bg-amber-200/90', 'text-slate-950', 'bg-amber-300'];
   const allBlockTintClasses = ['bg-[#f4e8cf]/50', 'bg-white/[0.02]', 'bg-slate-50/60', 'bg-amber-50/70', 'ring-1', 'ring-amber-200/60', 'rounded-xl'];
 
   // 3. Smooth Text Highlighting & Auto-Scroll (NO font weight change, NO scaling, NO layout shifts)
@@ -515,7 +519,7 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
     }
 
     if (activeToken) {
-      const targetHighlight = getHighlightClasses(theme);
+      const targetHighlight = ['epub-word-active', ...getHighlightClasses(theme)];
 
       // Highlight Active Word
       if (lastActiveWordRef.current !== activeToken.element) {
@@ -533,8 +537,13 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
         });
       }
 
-      // Highlight Parent Block with subtle tint (no layout shifts or box borders)
-      if (activeToken.parentBlock && lastActiveBlockRef.current !== activeToken.parentBlock) {
+      // Highlight Parent Block with subtle tint only when page background styling is enabled
+      if (removePageBackground) {
+        if (lastActiveBlockRef.current) {
+          lastActiveBlockRef.current.classList.remove(...allBlockTintClasses);
+          lastActiveBlockRef.current = null;
+        }
+      } else if (activeToken.parentBlock && lastActiveBlockRef.current !== activeToken.parentBlock) {
         if (lastActiveBlockRef.current) {
           lastActiveBlockRef.current.classList.remove(...allBlockTintClasses);
         }
@@ -543,7 +552,7 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
         lastActiveBlockRef.current = activeToken.parentBlock;
       }
     }
-  }, [tts.currentGlobalIndex, tts.state.isPlaying, tts.state.isPaused, theme, getHighlightClasses, getBlockTintClass]);
+  }, [tts.currentGlobalIndex, tts.state.isPlaying, tts.state.isPaused, theme, removePageBackground, getHighlightClasses, getBlockTintClass]);
 
   const handleNextChapter = useCallback(() => {
     if (currentPage < chapters.length) {
@@ -610,8 +619,34 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
               )}
             </div>
 
-            {/* Quick Action Controls: Table of Contents */}
+            {/* Quick Action Controls: Remove Page Background & Table of Contents */}
             <div className="flex items-center gap-2 shrink-0">
+              {onToggleRemovePageBackground && (
+                <button
+                  type="button"
+                  onClick={onToggleRemovePageBackground}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold shadow-2xs flex items-center gap-1.5 transition active:scale-95 border ${
+                    removePageBackground
+                      ? theme === 'dark'
+                        ? 'bg-blue-600/30 border-blue-500/60 text-blue-300'
+                        : theme === 'sepia'
+                        ? 'bg-[#8c6536] border-[#73522b] text-white'
+                        : 'bg-blue-600 border-blue-600 text-white'
+                      : theme === 'dark'
+                      ? 'bg-[#222631] border-[#333948] text-slate-200 hover:bg-[#2c3240]'
+                      : theme === 'sepia'
+                      ? 'bg-[#f4e8cf] border-[#dfcfb0] text-[#4a3928] hover:bg-[#ebdcc0]'
+                      : 'bg-white border-slate-200 hover:border-blue-300 text-slate-700 hover:text-blue-600'
+                  }`}
+                  title={removePageBackground ? 'Restaurar cor de fundo da página' : 'Remover marcação de cor de fundo da página'}
+                  aria-label={removePageBackground ? 'Restaurar cor de fundo da página' : 'Remover cor de fundo da página'}
+                  aria-pressed={removePageBackground}
+                >
+                  <Eraser size={14} />
+                  <span className="hidden sm:inline">{removePageBackground ? 'Sem fundo' : 'Limpar fundo'}</span>
+                </button>
+              )}
+
               {/* Table of Contents Button */}
               {toc.length > 0 && (
                 <div className="relative">
@@ -696,16 +731,30 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
               lineHeight: 1.8,
             }}
             className={`flex-1 w-full rounded-3xl p-6 sm:p-10 md:p-12 font-serif overflow-y-auto transition-colors duration-200 border ${
-              theme === 'dark'
+              removePageBackground
+                ? theme === 'dark'
+                  ? 'bg-transparent text-[#d8dce6] border-transparent shadow-none'
+                  : theme === 'sepia'
+                  ? 'bg-transparent text-[#3e3022] border-transparent shadow-none'
+                  : 'bg-transparent text-slate-800 border-transparent shadow-none'
+                : theme === 'dark'
                 ? 'bg-[#181a20] text-[#d8dce6] border-[#2c303c] shadow-md'
                 : theme === 'sepia'
                 ? 'bg-[#fbf0d9] text-[#3e3022] border-[#e4d6be] shadow-sm'
                 : 'bg-white text-slate-800 border-slate-200/90 shadow-sm'
             }`}
           >
+            {removePageBackground && (
+              <style>{`
+                .epub-no-bg, .epub-no-bg *:not(.epub-word-active) {
+                  background-color: transparent !important;
+                  background-image: none !important;
+                }
+              `}</style>
+            )}
             <div
               ref={chapterBodyRef}
-              className={`prose max-w-none 
+              className={`prose max-w-none ${removePageBackground ? 'epub-no-bg' : ''}
                 prose-headings:font-sans prose-headings:font-bold prose-headings:tracking-tight 
                 prose-h1:text-2xl prose-h1:mb-6 prose-h1:mt-2
                 prose-h2:text-xl prose-h2:mb-4 prose-h2:mt-6

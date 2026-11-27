@@ -31,6 +31,37 @@ export const TTSSettingsModal: React.FC<TTSSettingsModalProps> = ({
   const [filter, setFilter] = useState<VoiceFilter>('all-pt');
   const [isPlayingSample, setIsPlayingSample] = useState(false);
   const sampleUtteranceRef = React.useRef<SpeechSynthesisUtterance | null>(null);
+  const [draftPitch, setDraftPitch] = useState(tts.state.pitch);
+  const [draftRate, setDraftRate] = useState(tts.state.rate);
+  const pitchDebounceRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rateDebounceRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    setDraftPitch(tts.state.pitch);
+  }, [tts.state.pitch]);
+
+  useEffect(() => {
+    setDraftRate(tts.state.rate);
+  }, [tts.state.rate]);
+
+  useEffect(() => {
+    return () => {
+      if (pitchDebounceRef.current) clearTimeout(pitchDebounceRef.current);
+      if (rateDebounceRef.current) clearTimeout(rateDebounceRef.current);
+    };
+  }, []);
+
+  const handlePitchSliderChange = (val: number) => {
+    setDraftPitch(val);
+    if (pitchDebounceRef.current) clearTimeout(pitchDebounceRef.current);
+    pitchDebounceRef.current = setTimeout(() => tts.setPitch(val), 180);
+  };
+
+  const handleRateSliderChange = (val: number) => {
+    setDraftRate(val);
+    if (rateDebounceRef.current) clearTimeout(rateDebounceRef.current);
+    rateDebounceRef.current = setTimeout(() => tts.setRate(val), 180);
+  };
 
   const isDark = theme === 'dark';
   const isSepia = theme === 'sepia';
@@ -236,7 +267,7 @@ export const TTSSettingsModal: React.FC<TTSSettingsModalProps> = ({
                   ? 'bg-[#dfcaa7] text-[#422c16] border-[#caa87c]' 
                   : 'text-indigo-700 bg-indigo-50 border-indigo-100'
               }`}>
-                {tts.state.pitch.toFixed(2)}x {tts.state.pitch < 0.95 ? '(Grave)' : tts.state.pitch > 1.05 ? '(Agudo)' : '(Natural)'}
+                {draftPitch.toFixed(2)}x {draftPitch < 0.95 ? '(Grave)' : draftPitch > 1.05 ? '(Agudo)' : '(Natural)'}
               </span>
             </div>
 
@@ -256,8 +287,16 @@ export const TTSSettingsModal: React.FC<TTSSettingsModalProps> = ({
                 min="0.5"
                 max="1.6"
                 step="0.05"
-                value={tts.state.pitch}
-                onChange={(e) => tts.setPitch(parseFloat(e.target.value))}
+                value={draftPitch}
+                onChange={(e) => handlePitchSliderChange(parseFloat(e.target.value))}
+                onPointerUp={() => {
+                  if (pitchDebounceRef.current) clearTimeout(pitchDebounceRef.current);
+                  tts.setPitch(draftPitch);
+                }}
+                onTouchEnd={() => {
+                  if (pitchDebounceRef.current) clearTimeout(pitchDebounceRef.current);
+                  tts.setPitch(draftPitch);
+                }}
                 className={`flex-1 h-2 rounded-lg appearance-none cursor-pointer border transition-colors ${
                   isDark 
                     ? 'bg-slate-700 hover:bg-slate-600 border-slate-600 accent-indigo-500' 
@@ -334,7 +373,7 @@ export const TTSSettingsModal: React.FC<TTSSettingsModalProps> = ({
                   ? 'bg-[#dfcaa7] text-[#422c16] border-[#caa87c]' 
                   : 'text-blue-700 bg-blue-50 border-blue-100'
               }`}>
-                {tts.state.rate.toFixed(1)}x
+                {draftRate.toFixed(1)}x
               </span>
             </div>
 
@@ -354,8 +393,16 @@ export const TTSSettingsModal: React.FC<TTSSettingsModalProps> = ({
                 min="0.5"
                 max="3.0"
                 step="0.1"
-                value={tts.state.rate}
-                onChange={(e) => tts.setRate(parseFloat(e.target.value))}
+                value={draftRate}
+                onChange={(e) => handleRateSliderChange(parseFloat(e.target.value))}
+                onPointerUp={() => {
+                  if (rateDebounceRef.current) clearTimeout(rateDebounceRef.current);
+                  tts.setRate(draftRate);
+                }}
+                onTouchEnd={() => {
+                  if (rateDebounceRef.current) clearTimeout(rateDebounceRef.current);
+                  tts.setRate(draftRate);
+                }}
                 className={`flex-1 h-2 rounded-lg appearance-none cursor-pointer border transition-colors ${
                   isDark 
                     ? 'bg-slate-700 hover:bg-slate-600 border-slate-600 accent-blue-500' 

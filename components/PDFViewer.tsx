@@ -5,6 +5,7 @@ interface PDFViewerProps {
   file: File;
   tts: SmartTTSHook;
   onPageChange: (pageNum: number, total: number) => void;
+  onPageMetrics?: (baseWidth: number) => void;
   currentPage: number;
   scale: number;
   theme?: ReadingTheme;
@@ -20,6 +21,7 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({
   file, 
   tts, 
   onPageChange, 
+  onPageMetrics,
   currentPage, 
   scale,
   theme = 'clean' 
@@ -57,6 +59,7 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({
   // Logic Control Refs
   const autoPlayPageRef = useRef<number | null>(null);
   const onPageChangeRef = useRef(onPageChange);
+  const onPageMetricsRef = useRef(onPageMetrics);
   const currentPageRef = useRef(currentPage);
   const numPagesRef = useRef(numPages);
   const pdfDocRef = useRef(pdfDoc);
@@ -77,19 +80,22 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({
   
   useEffect(() => {
     onPageChangeRef.current = onPageChange;
+    onPageMetricsRef.current = onPageMetrics;
     currentPageRef.current = currentPage;
     numPagesRef.current = numPages;
     ttsPlayRef.current = tts.play;
     ttsSetPageContextRef.current = tts.setPageContext;
-  }, [onPageChange, currentPage, numPages, tts.play, tts.setPageContext]);
+  }, [onPageChange, onPageMetrics, currentPage, numPages, tts.play, tts.setPageContext]);
 
   // 1. Load Document
   useEffect(() => {
+    let isCancelled = false;
     const loadPdf = async () => {
       try {
         autoPlayPageRef.current = null;
         
         const arrayBuffer = await file.arrayBuffer();
+        if (isCancelled) return;
         if (!window.pdfjsLib) {
           throw new Error("Biblioteca PDF.js não encontrada.");
         }
@@ -98,15 +104,29 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({
         }
         const loadingTask = window.pdfjsLib.getDocument({ data: arrayBuffer });
         const doc = await loadingTask.promise;
+        if (isCancelled) return;
+
         setPdfDoc(doc);
         setNumPages(doc.numPages);
         const initialPage = currentPageRef.current && currentPageRef.current <= doc.numPages ? currentPageRef.current : 1;
         onPageChangeRef.current(initialPage, doc.numPages);
+
+        // Measure natural page width (scale = 1) so Fit-to-Screen and mobile auto-fit are exact
+        try {
+          const firstPage = await doc.getPage(initialPage);
+          if (!isCancelled) {
+            const baseViewport = firstPage.getViewport({ scale: 1 });
+            if (baseViewport.width > 0) {
+              onPageMetricsRef.current?.(baseViewport.width);
+            }
+          }
+        } catch {}
       } catch (error) {
         console.error("Error loading PDF:", error);
       }
     };
     loadPdf();
+    return () => { isCancelled = true; };
   }, [file]);
 
   const handlePageComplete = useCallback(() => {
@@ -216,7 +236,7 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({
         }).promise;
         if (isCancelled || currentRenderId !== renderIdRef.current) return;
 
-        // Text Extraction with clean paragraph breaks (\n\n)
+        // Text Extraction with clean paragraph breaks (\n\n) and smart line-break dehyphenation
         const spans = Array.from(textDiv.querySelectorAll('span')) as HTMLElement[];
         let accumulatedText = "";
         const mapItems: TextMapItem[] = [];
@@ -224,9 +244,9 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({
         let lastTop = -1;
         let lastHeight = 16;
 
-        spans.forEach(span => {
-          const content = span.textContent || "";
-          if (!content) return;
+        spans.forEach((span, idx) => {
+          const rawContent = span.textContent || "";
+          if (!rawContent) return;
           const rect = span.getBoundingClientRect();
 
           if (lastTop > 0 && rect.top - lastTop > lastHeight * 1.6) {
@@ -235,8 +255,27 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({
             }
           }
 
+          // Rejoin hyphenated words broken across lines (e.g. "inter-" + "pretação" -> "interpretação")
+          const trimmedEnd = rawContent.trimEnd();
+          const endsWithLineHyphen =
+            /[a-zA-ZÀ-ÿ][-\u00AD]$/.test(trimmedEnd) && !trimmedEnd.endsWith('--');
+
+          let joinsNextLineWord = false;
+          if (endsWithLineHyphen && idx + 1 < spans.length) {
+            const nextSpan = spans[idx + 1];
+            const nextRect = nextSpan.getBoundingClientRect();
+            const nextText = (nextSpan.textContent || "").trimStart();
+            const isNextLine = nextRect.top > rect.top + (rect.height || 12) * 0.4;
+            const isSameParagraph = nextRect.top - rect.top <= (rect.height || 16) * 1.6;
+            joinsNextLineWord = isNextLine && isSameParagraph && /^[a-zà-ÿ]/.test(nextText);
+          }
+
           const start = accumulatedText.length;
-          accumulatedText += content + " ";
+          if (joinsNextLineWord) {
+            accumulatedText += trimmedEnd.slice(0, -1);
+          } else {
+            accumulatedText += rawContent + (rawContent.endsWith(' ') ? '' : ' ');
+          }
           const end = accumulatedText.length;
 
           mapItems.push({

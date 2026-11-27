@@ -1,0 +1,19 @@
+{
+  "name": "ReadPro — Leitor Inteligente",
+  "short_name": "ReadPro",
+  "description": "Leitor de livros em PDF e EPUB com narração inteligente por voz, marcadores, temas e leitura offline.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#0f172a",
+  "lang": "pt-BR",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

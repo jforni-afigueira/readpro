@@ -20,6 +20,7 @@ export interface ReadingHistoryItem {
   fileSize: number;
   currentPage: number;
   totalPages: number;
+  charOffset?: number;
   lastReadAt: number;
 }
 

@@ -1,10 +1,11 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { 
-  Mic, Settings2, MicOff, Maximize, Minimize, ZoomIn, ZoomOut, HelpCircle, Monitor, X,
-  Bookmark as BookmarkIcon, BookMarked, Sliders, ChevronDown, ChevronUp,
-  Upload, Clock, Type, RotateCcw
+import React, { useState, useRef } from 'react';
+import {
+  Mic, MicOff, Maximize, Minimize, ZoomIn, ZoomOut, HelpCircle, Monitor,
+  Bookmark as BookmarkIcon, BookMarked, Sliders, ChevronDown,
+  Upload, Clock, RotateCcw, Timer, Eraser
 } from 'lucide-react';
 import { SmartTTSHook, ReadingTheme } from '../types';
+import { SleepTimerState } from '../hooks/useSleepTimer';
 import { PlaybackControls } from './PlaybackControls';
 import { PageNavigator } from './PageNavigator';
 import { SpeedSlider } from './SpeedSlider';
@@ -30,8 +31,9 @@ interface PlayerBarProps {
   bookmarksCount?: number;
   onToggleBookmark?: () => void;
   onOpenBookmarks?: () => void;
-  // TTS Settings Modal
+  // TTS Settings Modal & Sleep Timer
   onOpenTTSSettings?: () => void;
+  sleepTimer?: SleepTimerState;
   // View & Theme Controls
   scale: number;
   onZoomIn: () => void;
@@ -44,6 +46,8 @@ interface PlayerBarProps {
   onThemeChange?: (theme: ReadingTheme) => void;
   fontSizeScale?: number;
   onFontSizeScaleChange?: (scale: number) => void;
+  removeEpubBackground?: boolean;
+  onToggleRemoveEpubBackground?: () => void;
   // Collapse / Expand Controls
   isCollapsed?: boolean;
   onToggleCollapse?: () => void;
@@ -68,6 +72,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
   onToggleBookmark,
   onOpenBookmarks,
   onOpenTTSSettings,
+  sleepTimer,
   scale,
   onZoomIn,
   onZoomOut,
@@ -79,11 +84,12 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
   onThemeChange,
   fontSizeScale = 1.15,
   onFontSizeScaleChange,
+  removeEpubBackground = false,
+  onToggleRemoveEpubBackground,
   isCollapsed = false,
   onToggleCollapse
 }) => {
-  const [inputVal, setInputVal] = useState(currentPage.toString());
-  const [showMobileSettings, setShowMobileSettings] = useState(false);
+  const [showSleepMenu, setShowSleepMenu] = useState(false);
   const isEpub = fileName.toLowerCase().endsWith('.epub');
   const isPdf = fileName.toLowerCase().endsWith('.pdf');
 
@@ -93,30 +99,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
   const startYRef = useRef<number | null>(null);
   const hasMovedRef = useRef<boolean>(false);
 
-  useEffect(() => {
-    setInputVal(currentPage.toString());
-  }, [currentPage]);
-
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter') {
-      const page = parseInt(inputVal, 10);
-      if (!isNaN(page)) {
-        onPageJump(page);
-        e.currentTarget.blur();
-      }
-    }
-  };
-
-  const handleBlur = () => {
-    const page = parseInt(inputVal, 10);
-    if (!isNaN(page)) {
-      onPageJump(page);
-    } else {
-      setInputVal(currentPage.toString());
-    }
-  };
-
-  // Touch Gesture: Dragging to collapse/expand
+  // Touch Gesture: Dragging handle to collapse/expand
   const handleTouchStart = (e: React.TouchEvent) => {
     startYRef.current = e.touches[0].clientY;
     hasMovedRef.current = false;
@@ -133,13 +116,9 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
     }
 
     if (isCollapsed) {
-      if (deltaY < 0) {
-        setDragOffset(Math.max(-120, deltaY));
-      }
+      if (deltaY < 0) setDragOffset(Math.max(-120, deltaY));
     } else {
-      if (deltaY > 0) {
-        setDragOffset(Math.min(120, deltaY));
-      }
+      if (deltaY > 0) setDragOffset(Math.min(120, deltaY));
     }
   };
 
@@ -149,7 +128,6 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
       const deltaY = endY - startYRef.current;
 
       if (!hasMovedRef.current || Math.abs(deltaY) < 12) {
-        // Pure tap - toggle collapse cleanly
         onToggleCollapse?.();
       } else if (isCollapsed && deltaY < -20) {
         onToggleCollapse?.();
@@ -165,7 +143,6 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
 
   // Mouse drag handler for desktop handle
   const handleMouseDown = (e: React.MouseEvent) => {
-    // Only handle primary left-click
     if (e.button !== 0) return;
     startYRef.current = e.clientY;
     hasMovedRef.current = false;
@@ -174,9 +151,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
     const onMouseMove = (moveEvent: MouseEvent) => {
       if (startYRef.current === null) return;
       const deltaY = moveEvent.clientY - startYRef.current;
-      if (Math.abs(deltaY) > 6) {
-        hasMovedRef.current = true;
-      }
+      if (Math.abs(deltaY) > 6) hasMovedRef.current = true;
       if (isCollapsed) {
         if (deltaY < 0) setDragOffset(Math.max(-120, deltaY));
       } else {
@@ -198,7 +173,6 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
       setDragOffset(0);
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
-      // Reset hasMovedRef slightly later so onClick can check it
       setTimeout(() => {
         hasMovedRef.current = false;
       }, 50);
@@ -208,10 +182,8 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
     window.addEventListener('mouseup', onMouseUp);
   };
 
-  // Calculate progress
-  const progress = tts.totalLength > 0 ? (tts.currentGlobalIndex / tts.totalLength) * 100 : 0;
+  const progress = tts.totalLength > 0 ? Math.min(100, (tts.currentGlobalIndex / tts.totalLength) * 100) : 0;
 
-  // Dynamic transform style for dragging & retracting
   const getTransformStyle = () => {
     if (isDragging) {
       if (isCollapsed) {
@@ -223,239 +195,72 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
     return isCollapsed ? 'translateY(calc(100% - 14px))' : 'translateY(0)';
   };
 
+  const btnBase =
+    theme === 'dark'
+      ? 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
+      : theme === 'sepia'
+      ? 'bg-[#ede0c8] text-[#554029] border-[#d8c5a4] hover:bg-[#e4d4b8]'
+      : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200';
+
   return (
     <>
-      {/* Mobile Settings Drawer (Overlay) */}
-      {showMobileSettings && (
-        <div className="fixed inset-0 z-[60] md:hidden">
-          {/* Backdrop */}
-          <div className="absolute inset-0 bg-black/50 backdrop-blur-xs" onClick={() => setShowMobileSettings(false)} />
-          
-          {/* Panel */}
-          <div className={`absolute bottom-28 left-0 right-0 rounded-t-3xl shadow-2xl p-5 border-t max-h-[80vh] overflow-y-auto animate-in slide-in-from-bottom-10 fade-in duration-200 ${
-            theme === 'dark' 
-              ? 'bg-[#181a20] border-slate-800 text-slate-100' 
-              : theme === 'sepia'
-              ? 'bg-[#fbf0d9] border-[#e2d5bd] text-[#3d2e1e]'
-              : 'bg-white border-slate-200 text-slate-800'
-          }`}>
-             <div className="flex justify-between items-center mb-4">
-               <h3 className="font-bold text-base">Menu & Ajustes</h3>
-               <button 
-                 onClick={() => setShowMobileSettings(false)} 
-                 className={`p-2 rounded-full transition ${
-                   theme === 'dark' ? 'bg-slate-800 hover:bg-slate-700 text-slate-200' : 'bg-black/5 hover:bg-black/10 text-inherit'
-                 }`}
-               >
-                 <X size={18} />
-               </button>
-             </div>
-
-             {/* Quick Actions Grid on Mobile */}
-             <div className="grid grid-cols-3 gap-2 mb-4">
-               <label className="p-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold flex flex-col items-center justify-center gap-1.5 cursor-pointer shadow-xs active:scale-95 transition">
-                 <Upload size={18} />
-                 <span>Carregar</span>
-                 <input type="file" accept=".pdf,.epub" onChange={(e) => { setShowMobileSettings(false); onFileUpload(e); }} className="hidden" />
-               </label>
-
-               {onOpenHistory && (
-                 <button 
-                   onClick={() => {
-                     setShowMobileSettings(false);
-                     onOpenHistory();
-                   }}
-                   className={`p-2.5 rounded-xl text-xs font-semibold flex flex-col items-center justify-center gap-1.5 relative active:scale-95 transition border ${
-                     theme === 'dark'
-                       ? 'bg-indigo-950/60 border-indigo-800/80 text-indigo-300'
-                       : 'bg-indigo-50 border-indigo-200/80 text-indigo-700'
-                   }`}
-                 >
-                   <Clock size={18} className={theme === 'dark' ? 'text-indigo-400' : 'text-indigo-600'} />
-                   <span>Histórico</span>
-                   {historyCount > 0 && (
-                     <span className="absolute top-1.5 right-1.5 bg-indigo-600 text-white text-[10px] min-w-[16px] h-4 px-1 rounded-full flex items-center justify-center font-bold">
-                       {historyCount}
-                     </span>
-                   )}
-                 </button>
-               )}
-
-               {onOpenBookmarks && (
-                 <button 
-                   onClick={() => {
-                     setShowMobileSettings(false);
-                     onOpenBookmarks();
-                   }} 
-                   className={`p-2.5 rounded-xl text-xs font-semibold flex flex-col items-center justify-center gap-1.5 relative active:scale-95 transition border ${
-                     theme === 'dark'
-                       ? 'bg-blue-950/60 border-blue-800/80 text-blue-300'
-                       : 'bg-blue-50 border-blue-200/80 text-blue-700'
-                   }`}
-                 >
-                   <BookMarked size={18} className={theme === 'dark' ? 'text-blue-400' : 'text-blue-600'} />
-                   <span>Marcadores</span>
-                   {bookmarksCount > 0 && (
-                     <span className="absolute top-1.5 right-1.5 bg-blue-600 text-white text-[10px] min-w-[16px] h-4 px-1 rounded-full flex items-center justify-center font-bold">
-                       {bookmarksCount}
-                     </span>
-                   )}
-                 </button>
-               )}
-             </div>
-
-             {/* Theme Selection */}
-             {onThemeChange && (
-               <div className="mb-4">
-                 <label className={`text-[11px] font-bold uppercase tracking-wider mb-2 block ${theme === 'dark' ? 'text-slate-400' : 'opacity-70'}`}>
-                   Tema de Leitura
-                 </label>
-                 <ThemePicker theme={theme} onThemeChange={onThemeChange} />
-               </div>
-             )}
-
-             {/* Font Size Scale */}
-             {onFontSizeScaleChange && (
-               <div className="mb-4">
-                 <div className="flex items-center justify-between mb-2">
-                   <label className={`text-[11px] font-bold uppercase tracking-wider ${theme === 'dark' ? 'text-slate-400' : 'opacity-70'}`}>
-                     Tamanho da Fonte (EPUB)
-                   </label>
-                   <span className={`font-mono text-xs font-bold ${theme === 'dark' ? 'text-amber-300' : 'text-slate-800'}`}>
-                     {Math.round(fontSizeScale * 105)}%
-                   </span>
-                 </div>
-                 <div className="flex items-center gap-2">
-                   <button
-                     onClick={() => onFontSizeScaleChange(Math.max(0.75, fontSizeScale - 0.15))}
-                     className={`flex-1 py-2 px-3 rounded-xl font-bold flex items-center justify-center gap-1 border transition ${
-                       theme === 'dark'
-                         ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                         : 'bg-black/5 hover:bg-black/10 border-black/10 text-inherit'
-                     }`}
-                   >
-                     <ZoomOut size={15} />
-                     <span>A-</span>
-                   </button>
-                   <button
-                     onClick={() => onFontSizeScaleChange(1.15)}
-                     className={`py-2 px-3 rounded-xl text-xs font-semibold border transition ${
-                       theme === 'dark'
-                         ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                         : 'bg-black/5 hover:bg-black/10 border-black/10 text-inherit'
-                     }`}
-                     title="Restaurar padrão"
-                   >
-                     <RotateCcw size={14} />
-                   </button>
-                   <button
-                     onClick={() => onFontSizeScaleChange(Math.min(2.5, fontSizeScale + 0.15))}
-                     className={`flex-1 py-2 px-3 rounded-xl font-bold flex items-center justify-center gap-1 border transition ${
-                       theme === 'dark'
-                         ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                         : 'bg-black/5 hover:bg-black/10 border-black/10 text-inherit'
-                     }`}
-                   >
-                     <ZoomIn size={15} />
-                     <span>A+</span>
-                   </button>
-                 </div>
-               </div>
-             )}
-
-             {/* Mobile View Controls */}
-             <div className="mb-4">
-                <label className={`text-[11px] font-bold uppercase tracking-wider mb-2 block ${theme === 'dark' ? 'text-slate-400' : 'opacity-70'}`}>Visualização (PDF)</label>
-                <div className={`flex items-center gap-2 justify-between p-2 rounded-xl border ${
-                  theme === 'dark' ? 'bg-slate-800/70 border-slate-700' : 'bg-black/5 border-black/5'
-                }`}>
-                   <button 
-                     onClick={onZoomOut} 
-                     className={`p-2.5 rounded-lg shadow-xs active:scale-95 transition ${
-                       theme === 'dark' 
-                         ? 'bg-slate-800 border border-slate-700 text-slate-100 hover:bg-slate-700' 
-                         : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
-                     }`}
-                   >
-                     <ZoomOut size={18} />
-                   </button>
-                   
-                   <div className="flex flex-col items-center w-16">
-                      <span className={`font-mono font-bold text-sm ${theme === 'dark' ? 'text-slate-100' : 'text-slate-800'}`}>
-                        {Math.round(scale * 100)}%
-                      </span>
-                      <span className={`text-[10px] ${theme === 'dark' ? 'text-slate-400' : 'opacity-60'}`}>Zoom</span>
-                   </div>
-
-                   <button 
-                     onClick={onZoomIn} 
-                     className={`p-2.5 rounded-lg shadow-xs active:scale-95 transition ${
-                       theme === 'dark' 
-                         ? 'bg-slate-800 border border-slate-700 text-slate-100 hover:bg-slate-700' 
-                         : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
-                     }`}
-                   >
-                     <ZoomIn size={18} />
-                   </button>
-                   
-                   <div className={`w-px h-7 mx-1 ${theme === 'dark' ? 'bg-slate-700' : 'bg-black/10'}`}></div>
-
-                   <button 
-                     onClick={onFitScreen} 
-                     className={`flex-1 p-2 rounded-lg shadow-xs active:scale-95 transition flex flex-col items-center justify-center h-full border ${
-                       theme === 'dark'
-                         ? 'bg-blue-950/70 border-blue-800 text-blue-300 hover:bg-blue-900/80'
-                         : 'bg-blue-50 border-blue-100 text-blue-700 hover:bg-blue-100'
-                     }`}
-                   >
-                     <Monitor size={16} />
-                     <span className="text-[10px] font-bold mt-0.5">Ajustar</span>
-                   </button>
-                </div>
-             </div>
-
-             {/* Mobile TTS Settings */}
-             <div>
-                <div className="flex items-center justify-between mb-2">
-                  <label className={`text-[11px] font-bold uppercase tracking-wider block ${theme === 'dark' ? 'text-slate-400' : 'opacity-70'}`}>Voz e Áudio</label>
-                  {onOpenTTSSettings && (
-                    <button
-                      onClick={() => {
-                        setShowMobileSettings(false);
-                        onOpenTTSSettings();
-                      }}
-                      className="text-xs font-semibold text-blue-600 dark:text-blue-400 flex items-center gap-1"
-                    >
-                      <Sliders size={13} />
-                      Configurações Avançadas
-                    </button>
-                  )}
-                </div>
-                
-                <div className="space-y-3">
-                  <div>
-                    <div className="flex justify-between text-xs mb-1 font-semibold">
-                      <span>Velocidade</span>
-                      <span className="font-mono">{tts.state.rate.toFixed(1)}x</span>
-                    </div>
-                    <input 
-                      type="range" 
-                      min="0.5" 
-                      max="3.0" 
-                      step="0.1" 
-                      value={tts.state.rate} 
-                      onChange={(e) => tts.setRate(parseFloat(e.target.value))}
-                      className="w-full h-2 bg-slate-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-blue-600" 
-                    />
-                  </div>
-                </div>
-             </div>
+      {/* Sleep Timer Popover (Rendered outside overflow-x-auto so it never clips) */}
+      {showSleepMenu && sleepTimer && (
+        <div className="fixed inset-0 z-[55]" onClick={() => setShowSleepMenu(false)}>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`fixed bottom-20 right-4 w-52 rounded-2xl shadow-2xl border p-3 animate-in fade-in slide-in-from-bottom-2 duration-150 ${
+              theme === 'dark'
+                ? 'bg-[#1a1d26] border-slate-700 text-slate-100'
+                : theme === 'sepia'
+                ? 'bg-[#fbf0d9] border-[#d8c5a4] text-[#3d2e1e]'
+                : 'bg-white border-slate-200 text-slate-800'
+            }`}
+          >
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-xs font-bold flex items-center gap-1.5">
+                <Timer size={14} className="text-blue-500" />
+                Temporizador de Sono
+              </span>
+              {sleepTimer.isActive && (
+                <span className="text-[11px] font-mono font-bold text-blue-500">
+                  {sleepTimer.formattedRemaining}
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {[15, 30, 45, 60].map((mins) => (
+                <button
+                  key={mins}
+                  type="button"
+                  onClick={() => {
+                    sleepTimer.setMinutes(mins);
+                    setShowSleepMenu(false);
+                  }}
+                  className={`py-1.5 px-2 rounded-lg text-xs font-semibold border transition active:scale-95 ${btnBase}`}
+                >
+                  {mins} min
+                </button>
+              ))}
+            </div>
+            {sleepTimer.isActive && (
+              <button
+                type="button"
+                onClick={() => {
+                  sleepTimer.cancel();
+                  setShowSleepMenu(false);
+                }}
+                className="w-full mt-2 py-1.5 rounded-lg text-xs font-semibold bg-rose-500/15 text-rose-500 hover:bg-rose-500/25 transition"
+              >
+                Desativar temporizador
+              </button>
+            )}
           </div>
         </div>
       )}
 
       {/* Primary Sticky Bottom Player Bar */}
-      <footer 
+      <footer
         style={{ transform: getTransformStyle() }}
         className={`fixed bottom-0 left-0 right-0 z-40 backdrop-blur-md border-t shadow-2xl transition-transform duration-300 ease-out will-change-transform ${
           theme === 'dark'
@@ -465,8 +270,8 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
             : 'bg-white/95 border-slate-200/90 text-slate-800'
         }`}
       >
-        {/* Drag / Expand / Collapse Handle on top of Player Bar for Mobile & Desktop */}
-        <button 
+        {/* Drag / Expand / Collapse Handle on top of Player Bar */}
+        <button
           type="button"
           onClick={(e) => {
             e.stopPropagation();
@@ -481,41 +286,41 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
           title={isCollapsed ? "Clique para expandir a barra de leitura (Alt+P)" : "Clique para recolher a barra (Alt+P)"}
           aria-label={isCollapsed ? "Expandir barra de leitura" : "Recolher barra de leitura"}
         >
-          <div className={`w-14 h-2 rounded-full transition-all duration-200 shadow-sm ${
-            theme === 'dark' 
-              ? 'bg-slate-500/90 group-hover:bg-blue-400 group-hover:w-20 group-hover:h-2.5' 
-              : theme === 'sepia'
-              ? 'bg-[#bfa780] group-hover:bg-[#8c6b40] group-hover:w-20 group-hover:h-2.5'
-              : 'bg-slate-400 group-hover:bg-blue-600 group-hover:w-20 group-hover:h-2.5'
-          }`} />
+          <div
+            className={`w-14 h-2 rounded-full transition-all duration-200 shadow-sm ${
+              theme === 'dark'
+                ? 'bg-slate-500/90 group-hover:bg-blue-400 group-hover:w-20 group-hover:h-2.5'
+                : theme === 'sepia'
+                ? 'bg-[#bfa780] group-hover:bg-[#8c6b40] group-hover:w-20 group-hover:h-2.5'
+                : 'bg-slate-400 group-hover:bg-blue-600 group-hover:w-20 group-hover:h-2.5'
+            }`}
+          />
         </button>
 
         {/* Top Reading Progress Bar */}
-        <div 
-          className="w-full h-1 bg-slate-200/60 dark:bg-slate-700/60 cursor-pointer overflow-hidden group"
+        <div
+          className="w-full h-1.5 bg-slate-200/60 dark:bg-slate-700/60 cursor-pointer overflow-hidden group"
           onClick={(e) => {
             if (tts.totalLength > 0) {
               const rect = e.currentTarget.getBoundingClientRect();
-              const ratio = (e.clientX - rect.left) / rect.width;
+              const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
               const targetIndex = Math.floor(ratio * tts.totalLength);
               tts.jumpToIndex(targetIndex);
             }
           }}
           title="Clique para saltar no áudio da página"
         >
-          <div 
+          <div
             className="h-full bg-blue-600 dark:bg-blue-400 group-hover:bg-blue-500 transition-all duration-150"
             style={{ width: `${progress}%` }}
           />
         </div>
 
         <div className="w-full max-w-7xl mx-auto px-3 sm:px-6 py-2.5 flex items-center justify-between gap-3 overflow-x-auto flex-nowrap touch-pan-x [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
-          
           {/* SECTION 1: Open Document, History & Page Navigator */}
           <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-            
             {/* Open / Upload Document Button */}
-            <label 
+            <label
               className={`p-1.5 px-2.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer border shadow-2xs active:scale-95 shrink-0 ${
                 theme === 'dark'
                   ? 'bg-blue-600/25 hover:bg-blue-600/40 text-blue-300 border-blue-500/40 hover:border-blue-400'
@@ -528,11 +333,11 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
             >
               <Upload size={15} className="shrink-0" />
               <span className="hidden sm:inline">Abrir</span>
-              <input 
-                type="file" 
-                accept=".pdf,.epub" 
-                onChange={onFileUpload} 
-                className="hidden" 
+              <input
+                type="file"
+                accept=".pdf,.epub"
+                onChange={onFileUpload}
+                className="hidden"
               />
             </label>
 
@@ -541,13 +346,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
               <button
                 type="button"
                 onClick={onOpenHistory}
-                className={`p-1.5 px-2 rounded-lg text-xs font-semibold flex items-center gap-1 transition border shadow-2xs active:scale-95 shrink-0 ${
-                  theme === 'dark'
-                    ? 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
-                    : theme === 'sepia'
-                    ? 'bg-[#ede0c8] hover:bg-[#e4d4b8] text-[#554029] border-[#d8c5a4]'
-                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
-                }`}
+                className={`p-1.5 px-2 rounded-lg text-xs font-semibold flex items-center gap-1 transition border shadow-2xs active:scale-95 shrink-0 ${btnBase}`}
                 title="Histórico de leituras (Alt+H)"
                 aria-label="Abrir histórico de leituras"
               >
@@ -566,19 +365,20 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
               </p>
             </div>
 
-            {/* Modular Page Navigator */}
-            <PageNavigator 
+            {/* Interactive Page Navigator (with direct page jump input) */}
+            <PageNavigator
               currentPage={currentPage}
               totalPages={totalPages}
               theme={theme}
               onPrevPage={onPrevPage}
               onNextPage={onNextPage}
+              onPageChange={onPageJump}
             />
           </div>
 
           {/* SECTION 2: Center Speech Controls */}
           <div className="flex items-center justify-center shrink-0">
-            <PlaybackControls 
+            <PlaybackControls
               isPlaying={tts.state.isPlaying}
               isPaused={tts.state.isPaused}
               theme={theme}
@@ -595,7 +395,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {/* Speed Slider */}
             <div className="flex items-center shrink-0">
-              <SpeedSlider 
+              <SpeedSlider
                 rate={tts.state.rate}
                 theme={theme}
                 onRateChange={tts.setRate}
@@ -607,7 +407,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
               <button
                 type="button"
                 onClick={onOpenTTSSettings}
-                className={`p-1.5 rounded-lg text-xs font-semibold flex items-center justify-center transition border shadow-2xs active:scale-95 ${
+                className={`p-1.5 rounded-lg text-xs font-semibold flex items-center justify-center transition border shadow-2xs active:scale-95 shrink-0 ${
                   theme === 'dark'
                     ? 'bg-slate-800 hover:bg-slate-700 text-indigo-400 border-slate-700 hover:text-indigo-300'
                     : theme === 'sepia'
@@ -621,6 +421,28 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
               </button>
             )}
 
+            {/* Sleep Timer Button */}
+            {sleepTimer && (
+              <button
+                type="button"
+                onClick={() => setShowSleepMenu((prev) => !prev)}
+                className={`p-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 transition border shadow-2xs active:scale-95 shrink-0 ${
+                  sleepTimer.isActive
+                    ? 'bg-indigo-600 border-indigo-600 text-white'
+                    : btnBase
+                }`}
+                title="Temporizador de sono"
+                aria-label="Configurar temporizador de sono"
+              >
+                <Timer size={15} />
+                {sleepTimer.isActive && (
+                  <span className="font-mono text-[10px] font-bold">
+                    {sleepTimer.formattedRemaining}
+                  </span>
+                )}
+              </button>
+            )}
+
             {/* Compact Themes in Bar */}
             {onThemeChange && (
               <div className="flex shrink-0">
@@ -628,24 +450,36 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
               </div>
             )}
 
-            {/* Bookmark Button */}
+            {/* Toggle Bookmark Current Page */}
             {onToggleBookmark && (
               <button
                 type="button"
                 onClick={onToggleBookmark}
-                className={`p-1.5 rounded-lg transition border shadow-2xs active:scale-95 ${
-                  isBookmarked
-                    ? 'bg-amber-500 border-amber-600 text-white'
-                    : theme === 'dark'
-                    ? 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
-                    : theme === 'sepia'
-                    ? 'bg-[#ede0c8] text-[#554029] border-[#d8c5a4] hover:bg-[#e4d4b8]'
-                    : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
+                className={`p-1.5 rounded-lg transition border shadow-2xs active:scale-95 shrink-0 ${
+                  isBookmarked ? 'bg-amber-500 border-amber-600 text-white' : btnBase
                 }`}
-                title={isBookmarked ? "Remover marcador desta página" : "Adicionar marcador nesta página (Alt+B)"}
+                title={isBookmarked ? "Remover marcador desta página (Alt+M)" : "Marcar esta página (Alt+M)"}
                 aria-label={isBookmarked ? "Remover marcador" : "Adicionar marcador"}
               >
                 <BookmarkIcon size={16} className={isBookmarked ? "fill-current" : ""} />
+              </button>
+            )}
+
+            {/* Open Bookmarks List Drawer */}
+            {onOpenBookmarks && (
+              <button
+                type="button"
+                onClick={onOpenBookmarks}
+                className={`p-1.5 px-2 rounded-lg text-xs font-semibold flex items-center gap-1 transition border shadow-2xs active:scale-95 shrink-0 ${btnBase}`}
+                title="Ver lista de marcadores (Alt+B)"
+                aria-label="Abrir lista de marcadores"
+              >
+                <BookMarked size={15} className={theme === 'dark' ? 'text-amber-400' : 'text-amber-600'} />
+                {bookmarksCount > 0 && (
+                  <span className="font-mono text-[10px] font-bold opacity-80">
+                    {bookmarksCount}
+                  </span>
+                )}
               </button>
             )}
 
@@ -654,26 +488,44 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
               <button
                 type="button"
                 onClick={onToggleListening}
-                className={`p-1.5 rounded-lg transition border shadow-2xs active:scale-95 ${
-                  isListening
-                    ? 'bg-red-500 border-red-600 text-white animate-pulse'
-                    : theme === 'dark'
-                    ? 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
-                    : theme === 'sepia'
-                    ? 'bg-[#ede0c8] text-[#554029] border-[#d8c5a4] hover:bg-[#e4d4b8]'
-                    : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
+                className={`p-1.5 rounded-lg transition border shadow-2xs active:scale-95 shrink-0 ${
+                  isListening ? 'bg-red-500 border-red-600 text-white animate-pulse' : btnBase
                 }`}
-                title={isListening ? "Desativar comandos por voz" : "Ativar comandos por voz (Alt+M)"}
+                title={isListening ? "Desativar comandos por voz" : "Ativar comandos por voz"}
                 aria-label={isListening ? "Desativar microfone" : "Ativar microfone"}
               >
                 {isListening ? <Mic size={16} /> : <MicOff size={16} />}
               </button>
             )}
-            {/* Font Size Controls for EPUB */}
+
+            {/* EPUB Background Removal & Font Size Controls */}
+            {isEpub && onToggleRemoveEpubBackground && (
+              <button
+                type="button"
+                onClick={onToggleRemoveEpubBackground}
+                className={`p-1.5 rounded-lg transition border shadow-2xs active:scale-95 shrink-0 ${
+                  removeEpubBackground
+                    ? 'bg-blue-600 border-blue-600 text-white'
+                    : btnBase
+                }`}
+                title={
+                  removeEpubBackground
+                    ? "Restaurar cor de fundo da página (EPUB)"
+                    : "Remover marcação de cor de fundo da página (EPUB)"
+                }
+                aria-label="Alternar cor de fundo da página EPUB"
+                aria-pressed={removeEpubBackground}
+              >
+                <Eraser size={15} />
+              </button>
+            )}
+
             {isEpub && onFontSizeScaleChange && (
-              <div className={`flex items-center gap-1 p-1 rounded-lg border shrink-0 ${
-                theme === 'dark' ? 'bg-slate-800/50 border-slate-700/80' : 'bg-slate-100 border-slate-200'
-              }`}>
+              <div
+                className={`flex items-center gap-1 p-1 rounded-lg border shrink-0 ${
+                  theme === 'dark' ? 'bg-slate-800/50 border-slate-700/80' : 'bg-slate-100 border-slate-200'
+                }`}
+              >
                 <button
                   type="button"
                   onClick={() => onFontSizeScaleChange(Math.max(0.75, fontSizeScale - 0.15))}
@@ -685,11 +537,11 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
                 >
                   <ZoomOut size={15} />
                 </button>
-                
+
                 <span className="font-mono text-[11px] font-bold px-1 min-w-[38px] text-center" title="Tamanho da fonte">
                   {Math.round(fontSizeScale * 105)}%
                 </span>
-                
+
                 <button
                   type="button"
                   onClick={() => onFontSizeScaleChange(Math.min(2.5, fontSizeScale + 0.15))}
@@ -701,7 +553,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
                 >
                   <ZoomIn size={15} />
                 </button>
-                
+
                 <div className={`w-px h-4 self-center mx-0.5 ${theme === 'dark' ? 'bg-slate-700' : 'bg-slate-200'}`} />
                 <button
                   type="button"
@@ -719,9 +571,11 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
 
             {/* Zoom Controls for PDF */}
             {(!fileName || isPdf) && (
-              <div className={`flex items-center gap-1 p-1 rounded-lg border shrink-0 ${
-                theme === 'dark' ? 'bg-slate-800/50 border-slate-700/80' : 'bg-slate-100 border-slate-200'
-              }`}>
+              <div
+                className={`flex items-center gap-1 p-1 rounded-lg border shrink-0 ${
+                  theme === 'dark' ? 'bg-slate-800/50 border-slate-700/80' : 'bg-slate-100 border-slate-200'
+                }`}
+              >
                 <button
                   type="button"
                   onClick={onZoomOut}
@@ -733,11 +587,11 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
                 >
                   <ZoomOut size={15} />
                 </button>
-                
+
                 <span className="font-mono text-[11px] font-bold px-1 min-w-[38px] text-center" title="Zoom atual">
                   {Math.round(scale * 100)}%
                 </span>
-                
+
                 <button
                   type="button"
                   onClick={onZoomIn}
@@ -749,7 +603,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
                 >
                   <ZoomIn size={15} />
                 </button>
-                
+
                 {onFitScreen && (
                   <>
                     <div className={`w-px h-4 self-center mx-0.5 ${theme === 'dark' ? 'bg-slate-700' : 'bg-slate-200'}`} />
@@ -759,7 +613,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
                       className={`p-1 rounded-md transition active:scale-95 ${
                         theme === 'dark' ? 'hover:bg-slate-700 text-blue-400' : 'hover:bg-slate-200 text-blue-600'
                       }`}
-                      title="Ajustar Zoom à Tela"
+                      title="Ajustar Zoom à Largura da Tela"
                       aria-label="Ajustar zoom à tela"
                     >
                       <Monitor size={14} />
@@ -769,17 +623,22 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
               </div>
             )}
 
+            {/* Help & Voice Commands Button */}
+            <button
+              type="button"
+              onClick={onOpenHelp}
+              className={`p-1.5 rounded-lg transition border shadow-2xs active:scale-95 flex items-center justify-center shrink-0 ${btnBase}`}
+              title="Ajuda, Comandos de Voz e Atalhos"
+              aria-label="Abrir ajuda e atalhos"
+            >
+              <HelpCircle size={16} />
+            </button>
+
             {/* Fullscreen Toggle */}
             <button
               type="button"
               onClick={onToggleFullScreen}
-              className={`p-1.5 rounded-lg transition border shadow-2xs active:scale-95 flex items-center justify-center shrink-0 ${
-                theme === 'dark'
-                  ? 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
-                  : theme === 'sepia'
-                  ? 'bg-[#ede0c8] text-[#554029] border-[#d8c5a4] hover:bg-[#e4d4b8]'
-                  : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
-              }`}
+              className={`p-1.5 rounded-lg transition border shadow-2xs active:scale-95 flex items-center justify-center shrink-0 ${btnBase}`}
               title={isFullScreen ? "Sair da tela cheia (F11)" : "Tela cheia (F11)"}
               aria-label={isFullScreen ? "Sair de tela cheia" : "Entrar em tela cheia"}
             >
@@ -791,38 +650,14 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
               <button
                 type="button"
                 onClick={onToggleCollapse}
-                className={`p-1.5 rounded-lg transition border shadow-2xs active:scale-95 ${
-                  theme === 'dark'
-                    ? 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
-                    : theme === 'sepia'
-                    ? 'bg-[#ede0c8] text-[#554029] border-[#d8c5a4] hover:bg-[#e4d4b8]'
-                    : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
-                }`}
+                className={`p-1.5 rounded-lg transition border shadow-2xs active:scale-95 shrink-0 ${btnBase}`}
                 title="Recolher barra de leitura (Alt+P)"
                 aria-label="Recolher barra de controles"
               >
                 <ChevronDown size={16} />
               </button>
             )}
-
-            {/* Mobile Settings Toggle (Hidden as all controls are now directly on the bar) */}
-            <button
-              type="button"
-              onClick={() => setShowMobileSettings(true)}
-              className={`p-1.5 rounded-lg transition border shadow-2xs active:scale-95 hidden ${
-                theme === 'dark'
-                  ? 'bg-slate-800 text-slate-300 border-slate-700'
-                  : theme === 'sepia'
-                  ? 'bg-[#ede0c8] text-[#554029] border-[#d8c5a4]'
-                  : 'bg-slate-100 text-slate-700 border-slate-200'
-              }`}
-              title="Menu e Opções"
-              aria-label="Abrir menu móvel"
-            >
-              <Settings2 size={16} />
-            </button>
           </div>
-
         </div>
       </footer>
     </>
