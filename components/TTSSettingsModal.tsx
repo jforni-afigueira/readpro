@@ -616,6 +616,7 @@ export const TTSSettingsModal: React.FC<TTSSettingsModalProps> = ({
                 <div>🗣️ <strong className={isDark ? 'text-slate-200' : 'text-slate-700'}>Zoom (PDF):</strong> "Aumentar/Diminuir zoom", "Ajustar tela"</div>
                 <div>🗣️ <strong className={isDark ? 'text-slate-200' : 'text-slate-700'}>Tamanho (EPUB):</strong> "Aumentar/Diminuir fonte"</div>
                 <div>🗣️ <strong className={isDark ? 'text-slate-200' : 'text-slate-700'}>Marcadores:</strong> "Marcar página", "Abrir marcadores"</div>
+                <div>🗣️ <strong className={isDark ? 'text-slate-200' : 'text-slate-700'}>Projeção TV:</strong> "Modo TV", "Sair do modo TV"</div>
                 <div>🗣️ <strong className={isDark ? 'text-slate-200' : 'text-slate-700'}>Painéis:</strong> "Abrir histórico", "Tela cheia", "Recolher barra"</div>
               </div>
             </div>

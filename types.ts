@@ -3,6 +3,16 @@ export type DocFormat = 'pdf' | 'epub' | null;
 export type ReadingTheme = 'clean' | 'sepia' | 'dark';
 export type ThemeMode = ReadingTheme;
 
+export interface TVModeConfig {
+  useFullScreen: boolean;
+  collapseBar: boolean;
+  removeBackground: boolean;
+  hideChrome: boolean;
+  epubFontScale: number;
+  pdfZoomScale: number; // 0 = auto fit full TV width
+  preferredTheme: 'keep' | ReadingTheme;
+}
+
 export interface Bookmark {
   id: string;
   bookId: string;

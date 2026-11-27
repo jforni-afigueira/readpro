@@ -1,7 +1,6 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { 
-  Upload, BookOpen, BookMarked, HelpCircle, Bookmark as BookmarkIcon, 
-  CheckCircle2, Clock, Sliders, Sparkles, ChevronUp, ChevronDown 
+  Upload, BookOpen, CheckCircle2, Clock, Tv, Settings2, LogOut
 } from 'lucide-react';
 import { PDFViewer } from './components/PDFViewer';
 import { EpubViewer } from './components/EpubViewer';
@@ -10,12 +9,13 @@ import { HelpModal } from './components/HelpModal';
 import { BookmarksDrawer } from './components/BookmarksDrawer';
 import { TTSSettingsModal } from './components/TTSSettingsModal';
 import { HistoryDrawer } from './components/HistoryDrawer';
+import { TVModeModal, DEFAULT_TV_MODE_CONFIG } from './components/TVModeModal';
 import { useSmartTTS } from './hooks/useSmartTTS';
 import { useVoiceCommands } from './hooks/useVoiceCommands';
 import { useBookmarks } from './hooks/useBookmarks';
 import { useWakeLock } from './hooks/useWakeLock';
 import { useSleepTimer } from './hooks/useSleepTimer';
-import { DocFormat, ReadingTheme } from './types';
+import { DocFormat, ReadingTheme, TVModeConfig } from './types';
 import { 
   getLastReadBook, 
   saveBookToHistory, 
@@ -45,7 +45,7 @@ const App: React.FC = () => {
       const saved = localStorage.getItem('leitor_font_size_scale');
       if (saved) {
         const parsed = parseFloat(saved);
-        if (!isNaN(parsed) && parsed >= 0.7 && parsed <= 2.5) return parsed;
+        if (!isNaN(parsed) && parsed >= 0.7 && parsed <= 3.5) return parsed;
       }
     } catch {}
     return 1.15;
@@ -59,7 +59,7 @@ const App: React.FC = () => {
   }, []);
 
   const handleFontSizeScaleChange = useCallback((newScale: number) => {
-    const clamped = Math.max(0.75, Math.min(2.5, newScale));
+    const clamped = Math.max(0.75, Math.min(3.5, newScale));
     setFontSizeScale(clamped);
     try {
       localStorage.setItem('leitor_font_size_scale', clamped.toString());
@@ -93,6 +93,50 @@ const App: React.FC = () => {
   const [isBookmarksOpen, setIsBookmarksOpen] = useState(false);
   const [isTTSSettingsOpen, setIsTTSSettingsOpen] = useState(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [isTVMode, setIsTVMode] = useState(false);
+  const [isTVModalOpen, setIsTVModalOpen] = useState(false);
+  const [showTVOverlay, setShowTVOverlay] = useState(false);
+  const tvOverlayTimerRef = useRef<number | null>(null);
+  const isTVModeRef = useRef(false);
+  const tvEnteredFullscreenRef = useRef(false);
+  const preTvSnapshotRef = useRef<{
+    fontSizeScale: number;
+    scale: number;
+    removeEpubBackground: boolean;
+    isFooterCollapsed: boolean;
+    theme: ReadingTheme;
+  } | null>(null);
+
+  const [tvConfig, setTvConfig] = useState<TVModeConfig>(() => {
+    try {
+      const saved = localStorage.getItem('leitor_tv_mode_config_v1');
+      if (saved) {
+        return { ...DEFAULT_TV_MODE_CONFIG, ...JSON.parse(saved) };
+      }
+    } catch {}
+    return DEFAULT_TV_MODE_CONFIG;
+  });
+
+  const handleUpdateTvConfig = useCallback((updates: Partial<TVModeConfig>) => {
+    setTvConfig(prev => {
+      const next = { ...prev, ...updates };
+      try {
+        localStorage.setItem('leitor_tv_mode_config_v1', JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  }, []);
+
+  const handleResetTvConfig = useCallback(() => {
+    setTvConfig(DEFAULT_TV_MODE_CONFIG);
+    try {
+      localStorage.setItem('leitor_tv_mode_config_v1', JSON.stringify(DEFAULT_TV_MODE_CONFIG));
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    isTVModeRef.current = isTVMode;
+  }, [isTVMode]);
   const [historyCount, setHistoryCount] = useState(0);
   const [historyToast, setHistoryToast] = useState<string | null>(null);
   const historyToastTimerRef = useRef<number | null>(null);
@@ -396,12 +440,136 @@ const App: React.FC = () => {
     }
   }, []);
 
-  // Sync fullscreen state with browser events
+  const flashTVOverlay = useCallback(() => {
+    if (!isTVModeRef.current) return;
+    setShowTVOverlay(true);
+    if (tvOverlayTimerRef.current) {
+      clearTimeout(tvOverlayTimerRef.current);
+    }
+    tvOverlayTimerRef.current = window.setTimeout(() => {
+      setShowTVOverlay(false);
+    }, 3000);
+  }, []);
+
+  const exitTVMode = useCallback(() => {
+    if (!isTVModeRef.current) return;
+    isTVModeRef.current = false;
+    tvEnteredFullscreenRef.current = false;
+    setIsTVMode(false);
+    setShowTVOverlay(false);
+    if (tvOverlayTimerRef.current) {
+      clearTimeout(tvOverlayTimerRef.current);
+      tvOverlayTimerRef.current = null;
+    }
+
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    }
+
+    const snap = preTvSnapshotRef.current;
+    if (snap) {
+      setFontSizeScale(snap.fontSizeScale);
+      setScale(snap.scale);
+      setRemoveEpubBackground(snap.removeEpubBackground);
+      setIsFooterCollapsed(snap.isFooterCollapsed);
+      setTheme(snap.theme);
+      preTvSnapshotRef.current = null;
+    }
+    showToast('Modo TV desativado — configurações restauradas.');
+  }, [showToast]);
+
+  const activateTVMode = useCallback((overrideConfig?: TVModeConfig) => {
+    const cfg = overrideConfig || tvConfig;
+
+    // Save current reading settings once so exiting TV mode restores everything cleanly
+    if (!isTVModeRef.current) {
+      preTvSnapshotRef.current = {
+        fontSizeScale,
+        scale,
+        removeEpubBackground,
+        isFooterCollapsed,
+        theme,
+      };
+    }
+
+    isTVModeRef.current = true;
+    setIsTVMode(true);
+
+    if (cfg.useFullScreen && !document.fullscreenElement && document.documentElement.requestFullscreen) {
+      document.documentElement
+        .requestFullscreen()
+        .then(() => {
+          tvEnteredFullscreenRef.current = true;
+        })
+        .catch(() => {
+          tvEnteredFullscreenRef.current = false;
+        });
+    }
+
+    if (cfg.collapseBar) {
+      setIsFooterCollapsed(true);
+    }
+
+    if (cfg.removeBackground) {
+      setRemoveEpubBackground(true);
+    }
+
+    if (cfg.preferredTheme !== 'keep') {
+      setTheme(cfg.preferredTheme);
+    }
+
+    // Apply TV-friendly text size (EPUB) and zoom (PDF)
+    setFontSizeScale(Math.max(0.75, Math.min(3.5, cfg.epubFontScale)));
+
+    if (format === 'pdf') {
+      if (cfg.pdfZoomScale > 0) {
+        setScale(Math.max(0.75, Math.min(4.0, cfg.pdfZoomScale)));
+      } else if (pdfBaseWidthRef.current && pdfBaseWidthRef.current > 0) {
+        const tvWidth = Math.max(window.innerWidth, window.screen?.width || window.innerWidth) - 48;
+        const autoTvScale = Math.round(Math.max(1.2, Math.min(tvWidth / pdfBaseWidthRef.current, 3.2)) * 20) / 20;
+        setScale(autoTvScale);
+      } else {
+        setScale(1.8);
+      }
+    }
+
+    flashTVOverlay();
+    showToast('Modo TV ativado — mova o mouse ou pressione Esc para sair.', 2800);
+  }, [tvConfig, fontSizeScale, scale, removeEpubBackground, isFooterCollapsed, theme, format, flashTVOverlay, showToast]);
+
+  const handleQuickToggleTVMode = useCallback(() => {
+    if (isTVModeRef.current) {
+      exitTVMode();
+    } else {
+      activateTVMode();
+    }
+  }, [activateTVMode, exitTVMode]);
+
+  // Sync fullscreen state with browser events; automatically restore settings if user leaves fullscreen via Esc
   useEffect(() => {
-    const handler = () => setIsFullScreen(!!document.fullscreenElement);
+    const handler = () => {
+      const nowFull = !!document.fullscreenElement;
+      setIsFullScreen(nowFull);
+      if (!nowFull && isTVModeRef.current && tvEnteredFullscreenRef.current) {
+        exitTVMode();
+      }
+    };
     document.addEventListener('fullscreenchange', handler);
     return () => document.removeEventListener('fullscreenchange', handler);
-  }, []);
+  }, [exitTVMode]);
+
+  // Show discreet TV exit overlay briefly on pointer move while in TV Mode
+  useEffect(() => {
+    if (!isTVMode) return;
+    const onMove = () => flashTVOverlay();
+    window.addEventListener('mousemove', onMove, { passive: true });
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      if (tvOverlayTimerRef.current) {
+        clearTimeout(tvOverlayTimerRef.current);
+      }
+    };
+  }, [isTVMode, flashTVOverlay]);
 
   // Global Keyboard Shortcuts
   useEffect(() => {
@@ -429,6 +597,9 @@ const App: React.FC = () => {
       } else if (e.altKey && (e.key === 'p' || e.key === 'P')) {
         e.preventDefault();
         setIsFooterCollapsed(prev => !prev);
+      } else if (e.altKey && (e.key === 't' || e.key === 'T')) {
+        e.preventDefault();
+        handleQuickToggleTVMode();
       } else if (e.altKey && (e.key === 'u' || e.key === 'U' || e.key === 'l' || e.key === 'L')) {
         e.preventDefault();
         fileInputRef.current?.click();
@@ -442,7 +613,9 @@ const App: React.FC = () => {
           togglePlay();
         }
       } else if (e.key === 'Escape') {
-        if (isHelpOpen) {
+        if (isTVModalOpen) {
+          setIsTVModalOpen(false);
+        } else if (isHelpOpen) {
           setIsHelpOpen(false);
         } else if (isTTSSettingsOpen) {
           setIsTTSSettingsOpen(false);
@@ -450,6 +623,9 @@ const App: React.FC = () => {
           setIsBookmarksOpen(false);
         } else if (isHistoryOpen) {
           setIsHistoryOpen(false);
+        } else if (isTVMode) {
+          e.preventDefault();
+          exitTVMode();
         } else if (tts.state.isPlaying || tts.state.isPaused) {
           e.preventDefault();
           tts.stop();
@@ -483,6 +659,10 @@ const App: React.FC = () => {
     isTTSSettingsOpen,
     isBookmarksOpen,
     isHistoryOpen,
+    isTVModalOpen,
+    isTVMode,
+    handleQuickToggleTVMode,
+    exitTVMode,
   ]);
 
   // --- Voice Command Integration ---
@@ -538,6 +718,10 @@ const App: React.FC = () => {
     onCollapseFooter: () => setIsFooterCollapsed(true),
     onImmersiveMode: () => setIsFooterCollapsed(prev => !prev),
 
+    // TV / Projection Mode Voice Commands
+    onEnterTVMode: () => activateTVMode(),
+    onExitTVMode: () => exitTVMode(),
+
     // Bookmark Voice Commands
     onToggleBookmark: () => {
       toggleCurrentPageBookmark(getCurrentPageSnippet());
@@ -582,6 +766,58 @@ const App: React.FC = () => {
 
       {/* Help Modal */}
       <HelpModal isOpen={isHelpOpen} onClose={() => setIsHelpOpen(false)} theme={theme} />
+
+      {/* TV / Projection Mode Config Modal */}
+      <TVModeModal
+        isOpen={isTVModalOpen}
+        onClose={() => setIsTVModalOpen(false)}
+        isActive={isTVMode}
+        config={tvConfig}
+        onChangeConfig={handleUpdateTvConfig}
+        onResetConfig={handleResetTvConfig}
+        onActivateTVMode={() => activateTVMode()}
+        onExitTVMode={exitTVMode}
+        theme={theme}
+      />
+
+      {/* Discreet Auto-Hiding TV Mode Exit Pill */}
+      {isTVMode && (
+        <div
+          className={`fixed top-4 right-4 z-[65] flex items-center gap-1.5 rounded-full px-2.5 py-1.5 backdrop-blur-md border shadow-lg transition-opacity duration-300 no-double-click ${
+            showTVOverlay ? 'opacity-95' : 'opacity-0 pointer-events-none'
+          } ${
+            theme === 'dark'
+              ? 'bg-[#181a20]/90 border-slate-700 text-slate-100'
+              : theme === 'sepia'
+              ? 'bg-[#fbf0d9]/90 border-[#d8c5a4] text-[#3d2c1b]'
+              : 'bg-white/90 border-slate-200 text-slate-800'
+          }`}
+        >
+          <span className="flex items-center gap-1.5 text-[11px] font-bold px-1.5 text-emerald-500">
+            <Tv size={13} />
+            Modo TV
+          </span>
+          <button
+            type="button"
+            onClick={() => setIsTVModalOpen(true)}
+            className="p-1.5 rounded-full hover:bg-black/10 dark:hover:bg-white/10 transition"
+            title="Configurar Modo TV"
+            aria-label="Configurar Modo TV"
+          >
+            <Settings2 size={14} />
+          </button>
+          <button
+            type="button"
+            onClick={exitTVMode}
+            className="px-2.5 py-1 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold flex items-center gap-1 transition"
+            title="Sair do Modo TV (Esc)"
+            aria-label="Sair do Modo TV"
+          >
+            <LogOut size={12} />
+            Sair
+          </button>
+        </div>
+      )}
 
       {/* TTS Voice & Pitch Settings Modal */}
       <TTSSettingsModal 
@@ -719,6 +955,7 @@ const App: React.FC = () => {
             onFontSizeScaleChange={handleFontSizeScaleChange}
             removePageBackground={removeEpubBackground}
             onToggleRemovePageBackground={handleToggleRemoveEpubBackground}
+            hideChrome={isTVMode && tvConfig.hideChrome}
           />
         )}
       </main>
@@ -758,6 +995,9 @@ const App: React.FC = () => {
            onFontSizeScaleChange={handleFontSizeScaleChange}
            removeEpubBackground={removeEpubBackground}
            onToggleRemoveEpubBackground={handleToggleRemoveEpubBackground}
+           isTVMode={isTVMode}
+           onToggleTVMode={handleQuickToggleTVMode}
+           onOpenTVModeConfig={() => setIsTVModalOpen(true)}
            isCollapsed={isFooterCollapsed}
            onToggleCollapse={() => setIsFooterCollapsed(prev => !prev)}
         />

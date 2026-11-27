@@ -15,6 +15,8 @@ export const HelpModal: React.FC<HelpModalProps> = ({ isOpen, onClose, theme = '
   const isSepia = theme === 'sepia';
 
   const commands = [
+    { cat: "Projeção & TV", cmd: "Modo TV / Modo projeção", desc: "Ativa tela cheia, aumenta a fonte/zoom, remove o fundo da página e retrai a barra para projeção limpa (Atalho: Alt+T)." },
+    { cat: "Projeção & TV", cmd: "Sair do modo TV", desc: "Sai da projeção e restaura todas as suas configurações anteriores (Atalho: Esc ou Alt+T)." },
     { cat: "Navegação por Parágrafo", cmd: "Avançar parágrafo / Próximo parágrafo", desc: "Avança a leitura diretamente para o próximo bloco/parágrafo do texto." },
     { cat: "Navegação por Parágrafo", cmd: "Voltar parágrafo / Parágrafo anterior", desc: "Recua a leitura para o parágrafo anterior." },
     { cat: "Temas e Aparência", cmd: "Modo Sépia / Modo Escuro / Modo Clean", desc: "Altera instantaneamente a paleta visual de leitura (Sépia confortável, Dark ou Clean claro)." },

@@ -2,7 +2,7 @@ import React, { useState, useRef } from 'react';
 import {
   Mic, MicOff, Maximize, Minimize, ZoomIn, ZoomOut, HelpCircle, Monitor,
   Bookmark as BookmarkIcon, BookMarked, Sliders, ChevronDown,
-  Upload, Clock, RotateCcw, Timer, Eraser
+  Upload, Clock, RotateCcw, Timer, Eraser, Tv, Settings2
 } from 'lucide-react';
 import { SmartTTSHook, ReadingTheme } from '../types';
 import { SleepTimerState } from '../hooks/useSleepTimer';
@@ -48,6 +48,10 @@ interface PlayerBarProps {
   onFontSizeScaleChange?: (scale: number) => void;
   removeEpubBackground?: boolean;
   onToggleRemoveEpubBackground?: () => void;
+  // TV / Projection Mode Controls
+  isTVMode?: boolean;
+  onToggleTVMode?: () => void;
+  onOpenTVModeConfig?: () => void;
   // Collapse / Expand Controls
   isCollapsed?: boolean;
   onToggleCollapse?: () => void;
@@ -86,6 +90,9 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
   onFontSizeScaleChange,
   removeEpubBackground = false,
   onToggleRemoveEpubBackground,
+  isTVMode = false,
+  onToggleTVMode,
+  onOpenTVModeConfig,
   isCollapsed = false,
   onToggleCollapse
 }) => {
@@ -282,7 +289,9 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
           onTouchStart={handleTouchStart}
           onTouchMove={handleTouchMove}
           onTouchEnd={handleTouchEnd}
-          className="absolute -top-5 left-1/2 -translate-x-1/2 w-36 h-6 flex items-center justify-center cursor-pointer touch-none group z-30"
+          className={`absolute -top-5 left-1/2 -translate-x-1/2 w-36 h-6 flex items-center justify-center cursor-pointer touch-none group z-30 transition-opacity duration-300 ${
+            isTVMode && isCollapsed ? 'opacity-10 hover:opacity-100' : 'opacity-100'
+          }`}
           title={isCollapsed ? "Clique para expandir a barra de leitura (Alt+P)" : "Clique para recolher a barra (Alt+P)"}
           aria-label={isCollapsed ? "Expandir barra de leitura" : "Recolher barra de leitura"}
         >
@@ -544,7 +553,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => onFontSizeScaleChange(Math.min(2.5, fontSizeScale + 0.15))}
+                  onClick={() => onFontSizeScaleChange(Math.min(3.5, fontSizeScale + 0.15))}
                   className={`p-1 rounded-md transition active:scale-95 ${
                     theme === 'dark' ? 'hover:bg-slate-700 text-slate-300' : 'hover:bg-slate-200 text-slate-700'
                   }`}
@@ -619,6 +628,60 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
                       <Monitor size={14} />
                     </button>
                   </>
+                )}
+              </div>
+            )}
+
+            {/* TV / Projection Mode Quick Toggle + Settings */}
+            {onToggleTVMode && (
+              <div
+                className={`flex items-center rounded-lg border shadow-2xs shrink-0 overflow-hidden ${
+                  isTVMode
+                    ? 'bg-emerald-600 border-emerald-600 text-white'
+                    : theme === 'dark'
+                    ? 'bg-slate-800 border-slate-700 text-slate-300'
+                    : theme === 'sepia'
+                    ? 'bg-[#ede0c8] border-[#d8c5a4] text-[#554029]'
+                    : 'bg-slate-100 border-slate-200 text-slate-700'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={onToggleTVMode}
+                  className={`p-1.5 px-2 text-xs font-semibold flex items-center gap-1 transition active:scale-95 ${
+                    isTVMode
+                      ? 'hover:bg-emerald-700 text-white'
+                      : theme === 'dark'
+                      ? 'hover:bg-slate-700'
+                      : theme === 'sepia'
+                      ? 'hover:bg-[#e4d4b8]'
+                      : 'hover:bg-slate-200'
+                  }`}
+                  title={isTVMode ? "Sair do Modo TV / Projeção (Alt+T)" : "Ativar Modo TV / Projeção (Alt+T)"}
+                  aria-label={isTVMode ? "Sair do Modo TV" : "Ativar Modo TV"}
+                  aria-pressed={isTVMode}
+                >
+                  <Tv size={15} />
+                  <span className="hidden sm:inline text-[11px]">TV</span>
+                </button>
+                {onOpenTVModeConfig && (
+                  <button
+                    type="button"
+                    onClick={onOpenTVModeConfig}
+                    className={`p-1.5 border-l transition active:scale-95 ${
+                      isTVMode
+                        ? 'border-emerald-500 hover:bg-emerald-700 text-white'
+                        : theme === 'dark'
+                        ? 'border-slate-700 hover:bg-slate-700 text-slate-400 hover:text-slate-200'
+                        : theme === 'sepia'
+                        ? 'border-[#d8c5a4] hover:bg-[#e4d4b8] text-[#705536]'
+                        : 'border-slate-200 hover:bg-slate-200 text-slate-500'
+                    }`}
+                    title="Configurar ajustes do Modo TV / Projeção"
+                    aria-label="Configurar Modo TV"
+                  >
+                    <Settings2 size={13} />
+                  </button>
                 )}
               </div>
             )}

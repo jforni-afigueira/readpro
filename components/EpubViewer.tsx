@@ -17,6 +17,7 @@ interface EpubViewerProps {
   onFontSizeScaleChange?: (scale: number) => void;
   removePageBackground?: boolean;
   onToggleRemovePageBackground?: () => void;
+  hideChrome?: boolean;
 }
 
 interface ChapterData {
@@ -57,6 +58,7 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
   onFontSizeScaleChange,
   removePageBackground = false,
   onToggleRemovePageBackground,
+  hideChrome = false,
 }) => {
   const [loading, setLoading] = useState(true);
   const [loadingMsg, setLoadingMsg] = useState('Processando livro EPUB...');
@@ -600,9 +602,10 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
 
       {/* Main EPUB Reader Surface */}
       {!loading && !error && currentChapter && (
-        <div className="w-full max-w-3xl flex flex-col flex-1 pb-16">
+        <div className={`w-full flex flex-col flex-1 ${hideChrome ? 'max-w-5xl pb-8' : 'max-w-3xl pb-16'}`}>
           
           {/* Header with Title, Theme Selector & Table of Contents */}
+          {!hideChrome && (
           <div className="w-full flex items-center justify-between gap-3 mb-4 px-2">
             <div className="flex flex-col min-w-0">
               <span className={`text-xs font-bold uppercase tracking-wider truncate ${
@@ -722,6 +725,7 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
               )}
             </div>
           </div>
+          )}
 
           {/* Rendered Chapter Container with Clean Highlighting & Dynamic Theme */}
           <div
@@ -775,6 +779,7 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
           </div>
 
           {/* Chapter Quick Pagination Buttons */}
+          {!hideChrome && (
           <div className="w-full grid grid-cols-3 items-center mt-4 px-2 text-xs">
             <div className="justify-self-start">
               <button
@@ -818,6 +823,7 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
               </button>
             </div>
           </div>
+          )}
         </div>
       )}
 

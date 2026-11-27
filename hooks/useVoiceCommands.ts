@@ -41,6 +41,9 @@ interface VoiceCommandHandlers {
   onExpandFooter?: () => void;
   onCollapseFooter?: () => void;
   onImmersiveMode?: () => void;
+  // TV / Projection Mode Handlers
+  onEnterTVMode?: () => void;
+  onExitTVMode?: () => void;
 }
 
 export function useVoiceCommands(handlers: VoiceCommandHandlers) {
@@ -329,6 +332,16 @@ function processCommand(transcript: string, h: VoiceCommandHandlers): boolean {
     }
     if (h.onImmersiveMode && has(['modo imersivo', 'modo leitura imersiva', 'contrair tudo', 'esconder tudo', 'ocultar barras', 'esconder barras', 'expandir tudo', 'mostrar barras'])) {
         h.onImmersiveMode();
+        return true;
+    }
+
+    // --- 2.9 TV / Projection Mode Commands ---
+    if (h.onExitTVMode && has(['sair do modo tv', 'sair da tv', 'sair da projeção', 'sair da projecao', 'sair do modo projeção', 'sair do modo cinema', 'desativar modo tv'])) {
+        h.onExitTVMode();
+        return true;
+    }
+    if (h.onEnterTVMode && has(['modo tv', 'modo projeção', 'modo projecao', 'modo cinema', 'projetar na tv', 'ativar modo tv', 'projeção na tv'])) {
+        h.onEnterTVMode();
         return true;
     }
 
