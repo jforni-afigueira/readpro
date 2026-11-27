@@ -27,42 +27,51 @@ export const PlaybackControls: React.FC<PlaybackControlsProps> = ({
 }) => {
   const isPlayingActive = isPlaying && !isPaused;
 
+  const iconBtn =
+    theme === 'dark'
+      ? 'text-stone-300 hover:text-white hover:bg-white/10'
+      : theme === 'sepia'
+      ? 'text-[#4c3823] hover:text-[#24160a] hover:bg-[#9a5b25]/15'
+      : 'text-stone-600 hover:text-stone-950 hover:bg-stone-900/8';
+
+  const mainBtn = isPlayingActive
+    ? theme === 'dark'
+      ? 'bg-amber-400 hover:bg-amber-300 text-stone-950 shadow-amber-500/25'
+      : theme === 'sepia'
+      ? 'bg-[#9a5b25] hover:bg-[#844c1d] text-white shadow-[#9a5b25]/25'
+      : 'bg-amber-500 hover:bg-amber-600 text-white shadow-amber-500/25'
+    : theme === 'dark'
+    ? 'bg-[#f3f1ea] hover:bg-white text-stone-950 shadow-black/40'
+    : theme === 'sepia'
+    ? 'bg-[#2e2115] hover:bg-[#1e150d] text-[#f6eedd] shadow-black/20'
+    : 'bg-stone-900 hover:bg-stone-800 text-white shadow-stone-900/25';
+
   return (
-    <div className="flex items-center gap-1.5 sm:gap-2">
-      {/* Previous Paragraph / Chunk */}
+    <div className="flex items-center gap-1 sm:gap-1.5">
+      {/* Previous Paragraph */}
       <button
         type="button"
         onClick={onPrevious}
         disabled={!hasPrevious}
-        className={`p-2 rounded-full transition active:scale-95 disabled:opacity-30 disabled:pointer-events-none ${
-          theme === 'dark'
-            ? 'text-slate-300 hover:text-white hover:bg-slate-800'
-            : theme === 'sepia'
-            ? 'text-[#5a4228] hover:bg-[#ede0c8]'
-            : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-        }`}
-        title="Parágrafo Anterior (← ou Alt+←)"
+        className={`p-2 rounded-full transition active:scale-95 disabled:opacity-25 disabled:pointer-events-none ${iconBtn}`}
+        title="Parágrafo Anterior (←)"
         aria-label="Voltar para o parágrafo anterior"
       >
-        <SkipBack size={18} />
+        <SkipBack size={16} />
       </button>
 
       {/* Main Play / Pause Button */}
       <button
         type="button"
         onClick={onPlayPause}
-        className={`p-3 sm:p-3.5 rounded-full shadow-md flex items-center justify-center transition-all duration-150 transform active:scale-90 ${
-          isPlayingActive
-            ? 'bg-amber-500 hover:bg-amber-600 text-white ring-4 ring-amber-500/20'
-            : 'bg-blue-600 hover:bg-blue-700 text-white ring-4 ring-blue-600/20 shadow-blue-600/30'
-        }`}
+        className={`w-10 h-10 sm:w-11 sm:h-11 rounded-full shadow-lg flex items-center justify-center transition-all duration-150 transform active:scale-90 ${mainBtn}`}
         title={isPlayingActive ? "Pausar leitura (Espaço ou Alt+K)" : "Iniciar / Retomar leitura (Espaço ou Alt+K)"}
         aria-label={isPlayingActive ? "Pausar leitura de voz" : "Iniciar leitura de voz"}
       >
         {isPlayingActive ? (
-          <Pause size={20} className="fill-current" />
+          <Pause size={18} className="fill-current" />
         ) : (
-          <Play size={20} className="fill-current ml-0.5" />
+          <Play size={18} className="fill-current ml-0.5" />
         )}
       </button>
 
@@ -73,33 +82,27 @@ export const PlaybackControls: React.FC<PlaybackControlsProps> = ({
         disabled={!isPlaying && !isPaused}
         className={`p-2 rounded-full transition active:scale-95 disabled:opacity-20 disabled:pointer-events-none ${
           theme === 'dark'
-            ? 'text-red-400 hover:bg-red-950/40'
+            ? 'text-rose-400 hover:bg-rose-500/15'
             : theme === 'sepia'
-            ? 'text-red-700 hover:bg-red-100/60'
-            : 'text-red-600 hover:bg-red-50'
+            ? 'text-rose-800 hover:bg-rose-900/10'
+            : 'text-rose-600 hover:bg-rose-500/10'
         }`}
         title="Parar Leitura (Esc)"
         aria-label="Parar leitura"
       >
-        <Square size={16} className="fill-current" />
+        <Square size={14} className="fill-current" />
       </button>
 
-      {/* Next Paragraph / Chunk */}
+      {/* Next Paragraph */}
       <button
         type="button"
         onClick={onNext}
         disabled={!hasNext}
-        className={`p-2 rounded-full transition active:scale-95 disabled:opacity-30 disabled:pointer-events-none ${
-          theme === 'dark'
-            ? 'text-slate-300 hover:text-white hover:bg-slate-800'
-            : theme === 'sepia'
-            ? 'text-[#5a4228] hover:bg-[#ede0c8]'
-            : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-        }`}
-        title="Próximo Parágrafo (→ ou Alt+→)"
+        className={`p-2 rounded-full transition active:scale-95 disabled:opacity-25 disabled:pointer-events-none ${iconBtn}`}
+        title="Próximo Parágrafo (→)"
         aria-label="Avançar para o próximo parágrafo"
       >
-        <SkipForward size={18} />
+        <SkipForward size={16} />
       </button>
     </div>
   );

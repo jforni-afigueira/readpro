@@ -1,15 +1,14 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { 
-  Upload, BookOpen, CheckCircle2, Clock, Tv, Settings2, LogOut
+  Upload, BookOpen, CheckCircle2, Clock, Tv, Settings, LogOut, Sun, Coffee, Moon, Sparkles
 } from 'lucide-react';
 import { PDFViewer } from './components/PDFViewer';
 import { EpubViewer } from './components/EpubViewer';
 import { PlayerBar } from './components/PlayerBar';
-import { HelpModal } from './components/HelpModal';
 import { BookmarksDrawer } from './components/BookmarksDrawer';
-import { TTSSettingsModal } from './components/TTSSettingsModal';
 import { HistoryDrawer } from './components/HistoryDrawer';
-import { TVModeModal, DEFAULT_TV_MODE_CONFIG } from './components/TVModeModal';
+import { SettingsModal, SettingsTab } from './components/SettingsModal';
+import { DEFAULT_TV_MODE_CONFIG } from './components/TVModeModal';
 import { useSmartTTS } from './hooks/useSmartTTS';
 import { useVoiceCommands } from './hooks/useVoiceCommands';
 import { useBookmarks } from './hooks/useBookmarks';
@@ -89,13 +88,18 @@ const App: React.FC = () => {
   const savedCharOffsetRef = useRef<number>(0);
   const [isFullScreen, setIsFullScreen] = useState(false);
   const [isFooterCollapsed, setIsFooterCollapsed] = useState(false);
-  const [isHelpOpen, setIsHelpOpen] = useState(false);
   const [isBookmarksOpen, setIsBookmarksOpen] = useState(false);
-  const [isTTSSettingsOpen, setIsTTSSettingsOpen] = useState(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('visual');
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [isTVMode, setIsTVMode] = useState(false);
-  const [isTVModalOpen, setIsTVModalOpen] = useState(false);
   const [showTVOverlay, setShowTVOverlay] = useState(false);
+
+  const openSettings = useCallback((tab: SettingsTab = 'visual') => {
+    setSettingsTab(tab);
+    setIsSettingsOpen(true);
+  }, []);
   const tvOverlayTimerRef = useRef<number | null>(null);
   const isTVModeRef = useRef(false);
   const tvEnteredFullscreenRef = useRef(false);
@@ -593,7 +597,11 @@ const App: React.FC = () => {
         setIsHistoryOpen(prev => !prev);
       } else if (e.altKey && (e.key === 'v' || e.key === 'V')) {
         e.preventDefault();
-        setIsTTSSettingsOpen(prev => !prev);
+        if (isSettingsOpen && settingsTab === 'voice') {
+          setIsSettingsOpen(false);
+        } else {
+          openSettings('voice');
+        }
       } else if (e.altKey && (e.key === 'p' || e.key === 'P')) {
         e.preventDefault();
         setIsFooterCollapsed(prev => !prev);
@@ -613,12 +621,8 @@ const App: React.FC = () => {
           togglePlay();
         }
       } else if (e.key === 'Escape') {
-        if (isTVModalOpen) {
-          setIsTVModalOpen(false);
-        } else if (isHelpOpen) {
-          setIsHelpOpen(false);
-        } else if (isTTSSettingsOpen) {
-          setIsTTSSettingsOpen(false);
+        if (isSettingsOpen) {
+          setIsSettingsOpen(false);
         } else if (isBookmarksOpen) {
           setIsBookmarksOpen(false);
         } else if (isHistoryOpen) {
@@ -655,11 +659,11 @@ const App: React.FC = () => {
     currentPage,
     file,
     tts,
-    isHelpOpen,
-    isTTSSettingsOpen,
+    isSettingsOpen,
+    settingsTab,
+    openSettings,
     isBookmarksOpen,
     isHistoryOpen,
-    isTVModalOpen,
     isTVMode,
     handleQuickToggleTVMode,
     exitTVMode,
@@ -706,8 +710,8 @@ const App: React.FC = () => {
     // History & Voice Settings Voice Commands
     onOpenHistory: () => setIsHistoryOpen(true),
     onCloseHistory: () => setIsHistoryOpen(false),
-    onOpenTTSSettings: () => setIsTTSSettingsOpen(true),
-    onCloseTTSSettings: () => setIsTTSSettingsOpen(false),
+    onOpenTTSSettings: () => openSettings('voice'),
+    onCloseTTSSettings: () => setIsSettingsOpen(false),
 
     // Footer Collapse Voice Commands
     onToggleHeader: () => setIsFooterCollapsed(prev => !prev),
@@ -743,16 +747,30 @@ const App: React.FC = () => {
     }
   });
 
+  const topProgress =
+    tts.totalLength > 0 ? Math.min(100, (tts.currentGlobalIndex / tts.totalLength) * 100) : 0;
+
   return (
     <div 
       onDoubleClick={handleGlobalDoubleClick}
       onTouchStart={handleGlobalTouchStart}
-      className={`h-screen w-full flex flex-col font-sans overflow-hidden transition-colors duration-200 ${
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDraggingFile(true);
+      }}
+      onDragLeave={() => setIsDraggingFile(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDraggingFile(false);
+        const dropped = e.dataTransfer?.files?.[0];
+        if (dropped) handleFile(dropped);
+      }}
+      className={`h-screen w-full flex flex-col font-sans overflow-hidden transition-colors duration-300 ${
         theme === 'dark' 
-          ? 'bg-[#0f1115] text-[#d8dce6]' 
+          ? 'bg-[#090a0e] text-[#e8e6df]' 
           : theme === 'sepia'
-          ? 'bg-[#ede0c8] text-[#3d2e1e]'
-          : 'bg-slate-50 text-slate-900'
+          ? 'bg-[#efe5d1] text-[#2e2115]'
+          : 'bg-[#f7f6f2] text-stone-900'
       }`}
     >
       {/* Hidden Global File Input for Shortcuts & Handlers */}
@@ -764,33 +782,85 @@ const App: React.FC = () => {
         className="hidden" 
       />
 
-      {/* Help Modal */}
-      <HelpModal isOpen={isHelpOpen} onClose={() => setIsHelpOpen(false)} theme={theme} />
+      {/* Ultra-slim Top Reading Progress Line (visible even when dock is collapsed or in TV mode) */}
+      {file && (
+        <div
+          className={`fixed top-0 left-0 right-0 h-[2.5px] z-50 cursor-pointer ${
+            theme === 'dark' ? 'bg-white/5' : theme === 'sepia' ? 'bg-[#dccaa8]' : 'bg-stone-200/80'
+          }`}
+          onClick={(e) => {
+            if (tts.totalLength > 0) {
+              const ratio = Math.max(0, Math.min(1, e.clientX / window.innerWidth));
+              tts.jumpToIndex(Math.floor(ratio * tts.totalLength));
+            }
+          }}
+          title="Progresso na página atual (clique para saltar)"
+        >
+          <div
+            className={`h-full transition-all duration-150 ${
+              theme === 'dark' ? 'bg-amber-400' : theme === 'sepia' ? 'bg-[#9a5b25]' : 'bg-stone-900'
+            }`}
+            style={{ width: `${topProgress}%` }}
+          />
+        </div>
+      )}
 
-      {/* TV / Projection Mode Config Modal */}
-      <TVModeModal
-        isOpen={isTVModalOpen}
-        onClose={() => setIsTVModalOpen(false)}
-        isActive={isTVMode}
-        config={tvConfig}
-        onChangeConfig={handleUpdateTvConfig}
-        onResetConfig={handleResetTvConfig}
+      {/* Drag & Drop File Overlay */}
+      {isDraggingFile && (
+        <div className="fixed inset-0 z-[90] bg-black/60 backdrop-blur-sm flex items-center justify-center p-6 pointer-events-none">
+          <div className="rounded-3xl border-2 border-dashed border-amber-400 bg-[#11131a]/90 text-white px-10 py-8 text-center shadow-2xl">
+            <Upload size={36} className="mx-auto mb-3 text-amber-400" />
+            <p className="text-lg font-bold">Solte seu livro aqui</p>
+            <p className="text-xs text-stone-300 mt-1">Formatos suportados: PDF e EPUB</p>
+          </div>
+        </div>
+      )}
+
+      {/* Unified Settings Modal (Visual & Leitura | Voz & Áudio | Modo TV | Comandos) */}
+      <SettingsModal
+        isOpen={isSettingsOpen}
+        initialTab={settingsTab}
+        onClose={() => setIsSettingsOpen(false)}
+        format={format}
+        fileName={fileName}
+        theme={theme}
+        onThemeChange={handleThemeChange}
+        scale={scale}
+        onZoomIn={handleZoomIn}
+        onZoomOut={handleZoomOut}
+        onFitScreen={handleFitScreen}
+        fontSizeScale={fontSizeScale}
+        onFontSizeScaleChange={handleFontSizeScaleChange}
+        removeEpubBackground={removeEpubBackground}
+        onToggleRemoveEpubBackground={handleToggleRemoveEpubBackground}
+        isFullScreen={isFullScreen}
+        onToggleFullScreen={toggleFullScreen}
+        bookmarksCount={bookmarks.length}
+        onOpenBookmarks={() => setIsBookmarksOpen(true)}
+        historyCount={historyCount}
+        onOpenHistory={() => setIsHistoryOpen(true)}
+        onTriggerFileUpload={() => fileInputRef.current?.click()}
+        tts={tts}
+        sleepTimer={sleepTimer}
+        isTVMode={isTVMode}
+        tvConfig={tvConfig}
+        onChangeTvConfig={handleUpdateTvConfig}
+        onResetTvConfig={handleResetTvConfig}
         onActivateTVMode={() => activateTVMode()}
         onExitTVMode={exitTVMode}
-        theme={theme}
       />
 
       {/* Discreet Auto-Hiding TV Mode Exit Pill */}
       {isTVMode && (
         <div
-          className={`fixed top-4 right-4 z-[65] flex items-center gap-1.5 rounded-full px-2.5 py-1.5 backdrop-blur-md border shadow-lg transition-opacity duration-300 no-double-click ${
+          className={`fixed top-4 right-4 z-[65] flex items-center gap-1.5 rounded-full px-2.5 py-1.5 backdrop-blur-xl border shadow-xl transition-opacity duration-300 no-double-click ${
             showTVOverlay ? 'opacity-95' : 'opacity-0 pointer-events-none'
           } ${
             theme === 'dark'
-              ? 'bg-[#181a20]/90 border-slate-700 text-slate-100'
+              ? 'bg-[#13161f]/90 border-white/12 text-[#e8e6df]'
               : theme === 'sepia'
-              ? 'bg-[#fbf0d9]/90 border-[#d8c5a4] text-[#3d2c1b]'
-              : 'bg-white/90 border-slate-200 text-slate-800'
+              ? 'bg-[#f8f1e2]/92 border-[#d8c5a3] text-[#2e2115]'
+              : 'bg-white/92 border-stone-200 text-stone-900'
           }`}
         >
           <span className="flex items-center gap-1.5 text-[11px] font-bold px-1.5 text-emerald-500">
@@ -799,12 +869,12 @@ const App: React.FC = () => {
           </span>
           <button
             type="button"
-            onClick={() => setIsTVModalOpen(true)}
+            onClick={() => openSettings('tv')}
             className="p-1.5 rounded-full hover:bg-black/10 dark:hover:bg-white/10 transition"
             title="Configurar Modo TV"
             aria-label="Configurar Modo TV"
           >
-            <Settings2 size={14} />
+            <Settings size={14} />
           </button>
           <button
             type="button"
@@ -818,14 +888,6 @@ const App: React.FC = () => {
           </button>
         </div>
       )}
-
-      {/* TTS Voice & Pitch Settings Modal */}
-      <TTSSettingsModal 
-        isOpen={isTTSSettingsOpen} 
-        onClose={() => setIsTTSSettingsOpen(false)} 
-        tts={tts} 
-        theme={theme}
-      />
 
       {/* Reading History Drawer */}
       <HistoryDrawer
@@ -885,41 +947,146 @@ const App: React.FC = () => {
       {/* Main Content Area */}
       <main className={`flex-1 overflow-auto relative transition-all duration-300 ${
         theme === 'dark' 
-          ? 'bg-[#0f1115]' 
+          ? 'bg-[#090a0e]' 
           : theme === 'sepia'
-          ? 'bg-[#ede0c8]'
-          : 'bg-slate-100'
+          ? 'bg-[#efe5d1]'
+          : 'bg-[#f7f6f2]'
       } ${
-        file ? (isFooterCollapsed ? 'pb-16' : 'pb-28 md:pb-24') : 'pb-6'
+        file ? (isFooterCollapsed ? 'pb-12' : 'pb-28') : 'pb-6'
       }`}>
         {!file && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center text-slate-400 p-6 text-center">
-             <div className="w-20 h-20 bg-blue-50 text-blue-600 rounded-3xl flex items-center justify-center mb-5 shadow-sm ring-8 ring-blue-50/50">
-                <BookOpen size={40} className="stroke-[1.75]" />
-             </div>
-             
-             <h1 className="text-2xl font-bold text-slate-800 mb-2 tracking-tight">Leitor Pro</h1>
-             <p className="text-slate-500 text-sm max-w-md mb-6 leading-relaxed">
-               Leitura imersiva de livros em PDF e EPUB com narração em voz inteligente, navegação por parágrafos, temas customizáveis e histórico automático.
-             </p>
+          <div className="min-h-full w-full flex flex-col items-center justify-center p-6 sm:p-10 relative overflow-hidden">
+            {/* Subtle Cinema Ambient Glow */}
+            <div
+              className={`pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 w-[520px] h-[280px] rounded-full blur-3xl opacity-35 ${
+                theme === 'dark'
+                  ? 'bg-amber-500/20'
+                  : theme === 'sepia'
+                  ? 'bg-[#b87b3c]/25'
+                  : 'bg-amber-300/30'
+              }`}
+            />
 
-             <div className="flex flex-col sm:flex-row items-center gap-3">
-               <label className="cursor-pointer bg-slate-900 text-white px-6 py-3 rounded-2xl text-sm font-semibold hover:bg-slate-800 transition shadow-lg hover:shadow-xl flex items-center gap-2.5 active:scale-95">
-                  <Upload size={18} />
-                  <span>Carregar Livro (PDF / EPUB)</span>
+            {/* Discreet Top Bar on Welcome Screen */}
+            <div className="absolute top-5 right-5 flex items-center gap-2">
+              <div
+                className={`flex items-center rounded-full p-1 border backdrop-blur-md ${
+                  theme === 'dark'
+                    ? 'bg-white/5 border-white/10'
+                    : theme === 'sepia'
+                    ? 'bg-[#e6d7bd]/70 border-[#d5c19e]'
+                    : 'bg-white/80 border-stone-200'
+                }`}
+              >
+                {([
+                  { id: 'clean' as ReadingTheme, icon: <Sun size={14} />, title: 'Claro Papel' },
+                  { id: 'sepia' as ReadingTheme, icon: <Coffee size={14} />, title: 'Sépia Editorial' },
+                  { id: 'dark' as ReadingTheme, icon: <Moon size={14} />, title: 'Escuro Cinema' },
+                ]).map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => handleThemeChange(t.id)}
+                    title={t.title}
+                    aria-label={t.title}
+                    className={`p-1.5 rounded-full transition ${
+                      theme === t.id
+                        ? theme === 'dark'
+                          ? 'bg-amber-400 text-stone-950'
+                          : theme === 'sepia'
+                          ? 'bg-[#9a5b25] text-white'
+                          : 'bg-stone-900 text-white'
+                        : 'opacity-55 hover:opacity-100'
+                    }`}
+                  >
+                    {t.icon}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => openSettings('visual')}
+                className={`p-2 rounded-full border backdrop-blur-md transition ${
+                  theme === 'dark'
+                    ? 'bg-white/5 border-white/10 hover:bg-white/10 text-stone-300'
+                    : theme === 'sepia'
+                    ? 'bg-[#e6d7bd]/70 border-[#d5c19e] text-[#3a2a19]'
+                    : 'bg-white/80 border-stone-200 hover:bg-stone-100 text-stone-700'
+                }`}
+                title="Configurações"
+                aria-label="Abrir configurações"
+              >
+                <Settings size={16} />
+              </button>
+            </div>
+
+            <div className="relative z-10 max-w-lg w-full text-center">
+              <div
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold tracking-wider uppercase mb-5 border ${
+                  theme === 'dark'
+                    ? 'bg-amber-400/10 text-amber-300 border-amber-400/20'
+                    : theme === 'sepia'
+                    ? 'bg-[#9a5b25]/10 text-[#8a4d19] border-[#9a5b25]/25'
+                    : 'bg-stone-900/5 text-stone-700 border-stone-300/70'
+                }`}
+              >
+                <Sparkles size={12} />
+                <span>Leitura Imersiva & Projeção</span>
+              </div>
+
+              <h1 className="text-4xl sm:text-5xl font-serif font-bold tracking-tight mb-3">
+                ReadPro
+              </h1>
+              <p
+                className={`text-sm sm:text-base max-w-md mx-auto mb-8 leading-relaxed ${
+                  theme === 'dark' ? 'text-stone-400' : theme === 'sepia' ? 'text-[#6e563d]' : 'text-stone-500'
+                }`}
+              >
+                Abra seus livros em PDF ou EPUB com foco total no texto, narração inteligente contínua, modo offline e projeção limpa para TV.
+              </p>
+
+              <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
+                <label
+                  className={`w-full sm:w-auto cursor-pointer px-7 py-3.5 rounded-full text-sm font-bold transition shadow-xl flex items-center justify-center gap-2.5 active:scale-95 ${
+                    theme === 'dark'
+                      ? 'bg-amber-400 hover:bg-amber-300 text-stone-950 shadow-amber-500/15'
+                      : theme === 'sepia'
+                      ? 'bg-[#2e2115] hover:bg-[#1e150d] text-[#f6eedd]'
+                      : 'bg-stone-900 hover:bg-stone-800 text-white'
+                  }`}
+                >
+                  <Upload size={17} />
+                  <span>Abrir Livro (PDF / EPUB)</span>
                   <input type="file" accept=".pdf,.epub" onChange={handleFileUpload} className="hidden" />
-               </label>
+                </label>
 
-               {historyCount > 0 && (
-                 <button
-                   onClick={() => setIsHistoryOpen(true)}
-                   className="px-5 py-3 bg-white border border-slate-200 hover:border-indigo-300 text-slate-700 hover:text-indigo-700 rounded-2xl text-sm font-semibold hover:bg-indigo-50/40 shadow-xs flex items-center gap-2 transition active:scale-95"
-                 >
-                   <Clock size={18} className="text-indigo-600" />
-                   <span>Ver Histórico ({historyCount})</span>
-                 </button>
-               )}
-             </div>
+                {historyCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setIsHistoryOpen(true)}
+                    className={`w-full sm:w-auto px-6 py-3.5 rounded-full text-sm font-semibold border flex items-center justify-center gap-2 transition active:scale-95 ${
+                      theme === 'dark'
+                        ? 'bg-white/5 border-white/12 hover:bg-white/10 text-[#e8e6df]'
+                        : theme === 'sepia'
+                        ? 'bg-[#f8f1e2] border-[#d5c19e] hover:bg-[#efe4ce] text-[#2e2115]'
+                        : 'bg-white border-stone-300 hover:bg-stone-100 text-stone-800'
+                    }`}
+                  >
+                    <Clock size={16} />
+                    <span>Continuar Leitura ({historyCount})</span>
+                  </button>
+                )}
+              </div>
+
+              <p
+                className={`mt-6 text-xs opacity-60 flex items-center justify-center gap-1.5 ${
+                  theme === 'dark' ? 'text-stone-400' : theme === 'sepia' ? 'text-[#6e563d]' : 'text-stone-500'
+                }`}
+              >
+                <BookOpen size={13} />
+                <span>Ou arraste e solte um arquivo PDF / EPUB em qualquer lugar da tela</span>
+              </p>
+            </div>
           </div>
         )}
 
@@ -960,7 +1127,7 @@ const App: React.FC = () => {
         )}
       </main>
 
-      {/* Sticky Bottom Player Bar */}
+      {/* Sticky Floating Focus / Cinema Pill Dock */}
       {file && (
         <PlayerBar 
            tts={tts} 
@@ -977,27 +1144,12 @@ const App: React.FC = () => {
            onOpenHistory={() => setIsHistoryOpen(true)}
            historyCount={historyCount}
            isBookmarked={isCurrentPageBookmarked}
-           bookmarksCount={bookmarks.length}
            onToggleBookmark={() => toggleCurrentPageBookmark(getCurrentPageSnippet())}
-           onOpenBookmarks={() => setIsBookmarksOpen(true)}
-           onOpenTTSSettings={() => setIsTTSSettingsOpen(true)}
+           onOpenSettings={() => openSettings('visual')}
            sleepTimer={sleepTimer}
-           scale={scale}
-           onZoomIn={handleZoomIn}
-           onZoomOut={handleZoomOut}
-           onFitScreen={handleFitScreen}
-           isFullScreen={isFullScreen}
-           onToggleFullScreen={toggleFullScreen}
-           onOpenHelp={() => setIsHelpOpen(true)}
-           theme={theme}
-           onThemeChange={handleThemeChange}
-           fontSizeScale={fontSizeScale}
-           onFontSizeScaleChange={handleFontSizeScaleChange}
-           removeEpubBackground={removeEpubBackground}
-           onToggleRemoveEpubBackground={handleToggleRemoveEpubBackground}
            isTVMode={isTVMode}
            onToggleTVMode={handleQuickToggleTVMode}
-           onOpenTVModeConfig={() => setIsTVModalOpen(true)}
+           theme={theme}
            isCollapsed={isFooterCollapsed}
            onToggleCollapse={() => setIsFooterCollapsed(prev => !prev)}
         />

@@ -590,8 +590,8 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({
   }, [handleTouchStart]);
 
   return (
-    <div className={`w-full flex justify-center py-8 min-h-[calc(100vh-8rem)] overflow-visible transition-colors duration-200 ${
-      theme === 'dark' ? 'bg-[#0f1115]' : theme === 'sepia' ? 'bg-[#ede0c8]' : 'bg-slate-100'
+    <div className={`w-full flex justify-center py-8 min-h-[calc(100vh-8rem)] overflow-visible transition-colors duration-300 ${
+      theme === 'dark' ? 'bg-[#090a0e]' : theme === 'sepia' ? 'bg-[#efe5d1]' : 'bg-[#f7f6f2]'
     }`}>
       <style>{`
         .textLayer {

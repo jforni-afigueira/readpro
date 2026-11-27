@@ -48,43 +48,43 @@ export const PageNavigator: React.FC<PageNavigatorProps> = ({
     }
   };
 
+  const navBtn =
+    theme === 'dark'
+      ? 'text-stone-300 hover:text-white hover:bg-white/10'
+      : theme === 'sepia'
+      ? 'text-[#4c3823] hover:text-[#24160a] hover:bg-[#9a5b25]/15'
+      : 'text-stone-600 hover:text-stone-950 hover:bg-stone-900/8';
+
   return (
-    <div className="flex items-center gap-1">
-      {/* Previous Page Button */}
+    <div
+      className={`flex items-center rounded-full px-1 py-0.5 border ${
+        theme === 'dark'
+          ? 'bg-white/[0.04] border-white/10 text-stone-200'
+          : theme === 'sepia'
+          ? 'bg-[#e6d7bd]/70 border-[#d5c19e] text-[#2e2115]'
+          : 'bg-stone-900/[0.04] border-stone-200 text-stone-800'
+      }`}
+    >
       <button
         type="button"
         onClick={onPrevPage}
         disabled={currentPage <= 1}
-        className={`p-1.5 rounded-lg border transition active:scale-95 disabled:opacity-30 disabled:pointer-events-none ${
-          theme === 'dark'
-            ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
-            : theme === 'sepia'
-            ? 'bg-[#f4e6cf] hover:bg-[#ebd8bd] text-[#4a3825] border-[#d8c5a6]'
-            : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
-        }`}
+        className={`p-1.5 rounded-full transition active:scale-95 disabled:opacity-25 disabled:pointer-events-none ${navBtn}`}
         title="Página Anterior (Page Up ou [)"
         aria-label="Página anterior"
       >
-        <ChevronLeft size={16} />
+        <ChevronLeft size={15} />
       </button>
 
-      {/* Interactive Page Display / Direct Jump Input */}
       <div
         onClick={() => {
           if (onPageChange && !isEditing) setIsEditing(true);
         }}
-        className={`px-2 py-1 rounded-lg border text-xs font-semibold flex items-center gap-1 shadow-2xs transition ${
+        className={`px-1.5 py-0.5 text-xs font-medium flex items-center gap-1 select-none ${
           onPageChange ? 'cursor-pointer' : ''
-        } ${
-          theme === 'dark'
-            ? 'bg-slate-800 text-slate-200 border-slate-700 hover:border-blue-500/60'
-            : theme === 'sepia'
-            ? 'bg-[#f4e6cf] text-[#4a3825] border-[#d8c5a6] hover:border-[#8c6536]'
-            : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-blue-400'
         }`}
         title="Clique para digitar o número da página"
       >
-        <span>Pág.</span>
         {isEditing ? (
           <input
             ref={inputRef}
@@ -103,40 +103,37 @@ export const PageNavigator: React.FC<PageNavigatorProps> = ({
                 setInputVal(currentPage.toString());
               }
             }}
-            className={`w-11 text-center font-mono font-bold rounded px-0.5 outline-none ring-1 ${
+            className={`w-11 text-center font-mono font-bold rounded-md px-0.5 outline-none ring-1 ${
               theme === 'dark'
-                ? 'bg-slate-900 text-blue-400 ring-blue-500'
+                ? 'bg-[#090a0e] text-amber-400 ring-amber-400'
                 : theme === 'sepia'
-                ? 'bg-[#fbf5e8] text-[#4a3825] ring-[#8c6536]'
-                : 'bg-white text-blue-600 ring-blue-500'
+                ? 'bg-[#faf2e1] text-[#8a4d19] ring-[#9a5b25]'
+                : 'bg-white text-stone-900 ring-stone-900'
             }`}
             aria-label="Ir para página número"
           />
         ) : (
-          <span className="font-mono font-bold text-blue-600 dark:text-blue-400 min-w-[1.25rem] text-center">
+          <span
+            className={`font-mono font-bold min-w-[1.2rem] text-center ${
+              theme === 'dark' ? 'text-amber-400' : theme === 'sepia' ? 'text-[#8a4d19]' : 'text-stone-900'
+            }`}
+          >
             {currentPage}
           </span>
         )}
-        <span className="opacity-40">/</span>
-        <span className="font-mono opacity-80">{totalPages || 1}</span>
+        <span className="opacity-35">/</span>
+        <span className="font-mono opacity-70">{totalPages || 1}</span>
       </div>
 
-      {/* Next Page Button */}
       <button
         type="button"
         onClick={onNextPage}
         disabled={currentPage >= totalPages && totalPages > 0}
-        className={`p-1.5 rounded-lg border transition active:scale-95 disabled:opacity-30 disabled:pointer-events-none ${
-          theme === 'dark'
-            ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
-            : theme === 'sepia'
-            ? 'bg-[#f4e6cf] hover:bg-[#ebd8bd] text-[#4a3825] border-[#d8c5a6]'
-            : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
-        }`}
+        className={`p-1.5 rounded-full transition active:scale-95 disabled:opacity-25 disabled:pointer-events-none ${navBtn}`}
         title="Próxima Página (Page Down ou ])"
         aria-label="Próxima página"
       >
-        <ChevronRight size={16} />
+        <ChevronRight size={15} />
       </button>
     </div>
   );

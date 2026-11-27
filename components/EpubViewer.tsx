@@ -727,25 +727,25 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
           </div>
           )}
 
-          {/* Rendered Chapter Container with Clean Highlighting & Dynamic Theme */}
+          {/* Rendered Chapter Container with Focus / Cinema Styling & Dynamic Theme */}
           <div
             ref={contentContainerRef}
             style={{
               fontSize: `${calculatedFontPercent}%`,
-              lineHeight: 1.8,
+              lineHeight: 1.85,
             }}
-            className={`flex-1 w-full rounded-3xl p-6 sm:p-10 md:p-12 font-serif overflow-y-auto transition-colors duration-200 border ${
+            className={`flex-1 w-full rounded-3xl p-6 sm:p-10 md:p-14 font-serif overflow-y-auto transition-colors duration-300 border ${
               removePageBackground
                 ? theme === 'dark'
-                  ? 'bg-transparent text-[#d8dce6] border-transparent shadow-none'
+                  ? 'bg-transparent text-[#e8e6df] border-transparent shadow-none'
                   : theme === 'sepia'
-                  ? 'bg-transparent text-[#3e3022] border-transparent shadow-none'
-                  : 'bg-transparent text-slate-800 border-transparent shadow-none'
+                  ? 'bg-transparent text-[#2e2115] border-transparent shadow-none'
+                  : 'bg-transparent text-stone-900 border-transparent shadow-none'
                 : theme === 'dark'
-                ? 'bg-[#181a20] text-[#d8dce6] border-[#2c303c] shadow-md'
+                ? 'bg-[#11131a] text-[#e8e6df] border-white/8 shadow-2xl shadow-black/40'
                 : theme === 'sepia'
-                ? 'bg-[#fbf0d9] text-[#3e3022] border-[#e4d6be] shadow-sm'
-                : 'bg-white text-slate-800 border-slate-200/90 shadow-sm'
+                ? 'bg-[#f8f1e2] text-[#2e2115] border-[#dfd0b3] shadow-md'
+                : 'bg-white text-stone-900 border-stone-200/80 shadow-md'
             }`}
           >
             {removePageBackground && (
