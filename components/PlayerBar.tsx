@@ -586,7 +586,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
               onStop={tts.stop}
               onPrevious={() => tts.skipParagraph('prev')}
               onNext={() => tts.skipParagraph('next')}
-              hasPrevious={tts.currentGlobalIndex > 0}
+              hasPrevious={tts.totalLength > 0 && tts.currentGlobalIndex > 0}
               hasNext={tts.totalLength > 0 && tts.currentGlobalIndex < tts.totalLength - 1}
             />
           </div>

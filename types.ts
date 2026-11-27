@@ -40,12 +40,14 @@ export interface TTSState {
 }
 
 export interface SmartTTSHook {
-  play: (text: string, startOffset?: number, onComplete?: () => void) => void;
+  play: (text?: string, startOffset?: number, onComplete?: () => void) => void;
+  setPageContext: (text: string, onComplete?: () => void) => void;
   pause: () => void;
   resume: () => void;
   stop: () => void;
   skip: (charOffset: number) => void;
   skipParagraph: (direction: 'prev' | 'next' | -1 | 1) => void;
+  jumpToIndex: (index: number) => void;
   setRate: (rate: number) => void;
   setPitch: (pitch: number) => void;
   setVoice: (voiceURI: string) => void;

@@ -96,15 +96,15 @@ export const TTSSettingsModal: React.FC<TTSSettingsModalProps> = ({
     });
   }, [categorizedVoices, filter]);
 
-  // Stop sample speech when modal closes or unmounts
+  // Stop sample speech when modal closes or unmounts (only if sample was playing, so book reading is not interrupted)
   useEffect(() => {
-    if (!isOpen) {
+    if (!isOpen && isPlayingSample) {
       if (window.speechSynthesis.speaking) {
         window.speechSynthesis.cancel();
       }
       setIsPlayingSample(false);
     }
-  }, [isOpen]);
+  }, [isOpen, isPlayingSample]);
 
   const handlePlaySample = (overrideVoiceURI?: string) => {
     const targetVoiceURI = overrideVoiceURI || tts.state.voiceURI;
@@ -115,7 +115,12 @@ export const TTSSettingsModal: React.FC<TTSSettingsModalProps> = ({
       return;
     }
 
-    window.speechSynthesis.cancel();
+    // Pause active book narration cleanly so UI state stays synchronized
+    if (tts.state.isPlaying) {
+      tts.pause();
+    } else {
+      window.speechSynthesis.cancel();
+    }
 
     const voice = voices.find(v => v.voiceURI === targetVoiceURI);
     const sampleText = "Olá! Esta é uma demonstração da minha voz para a leitura dos seus livros e documentos.";
@@ -555,6 +560,7 @@ export const TTSSettingsModal: React.FC<TTSSettingsModalProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs leading-relaxed">
               <div className="space-y-1.5">
                 <div>🗣️ <strong className={isDark ? 'text-slate-200' : 'text-slate-700'}>Leitura:</strong> "Ler", "Pausar", "Parar"</div>
+                <div>🗣️ <strong className={isDark ? 'text-slate-200' : 'text-slate-700'}>Parágrafos:</strong> "Próximo parágrafo", "Parágrafo anterior"</div>
                 <div>🗣️ <strong className={isDark ? 'text-slate-200' : 'text-slate-700'}>Páginas:</strong> "Próxima", "Anterior", "Página [Nº]"</div>
                 <div>🗣️ <strong className={isDark ? 'text-slate-200' : 'text-slate-700'}>Velocidade:</strong> "Aumentar/Diminuir velocidade"</div>
                 <div>🗣️ <strong className={isDark ? 'text-slate-200' : 'text-slate-700'}>Temas:</strong> "Modo claro", "Modo sépia", "Modo escuro"</div>

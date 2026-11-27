@@ -33,7 +33,8 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({
   const [lineRegions, setLineRegions] = useState<LineRegion[]>([]);
   const [pageText, setPageText] = useState<string>("");
   
-  const isRenderingRef = useRef(false);
+  const renderIdRef = useRef(0);
+  const renderTaskRef = useRef<any>(null);
   
   // Touch gesture zoom and pan states for mobile
   const [localScale, setLocalScale] = useState(1);
@@ -59,6 +60,8 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({
   const currentPageRef = useRef(currentPage);
   const numPagesRef = useRef(numPages);
   const pdfDocRef = useRef(pdfDoc);
+  const ttsPlayRef = useRef(tts.play);
+  const ttsSetPageContextRef = useRef(tts.setPageContext);
   
   useEffect(() => {
     pdfDocRef.current = pdfDoc;
@@ -69,13 +72,16 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({
   
   useEffect(() => {
     lastPageRef.current = null;
+    autoPlayPageRef.current = null;
   }, [file]);
   
   useEffect(() => {
     onPageChangeRef.current = onPageChange;
     currentPageRef.current = currentPage;
     numPagesRef.current = numPages;
-  }, [onPageChange, currentPage, numPages]);
+    ttsPlayRef.current = tts.play;
+    ttsSetPageContextRef.current = tts.setPageContext;
+  }, [onPageChange, currentPage, numPages, tts.play, tts.setPageContext]);
 
   // 1. Load Document
   useEffect(() => {
@@ -103,64 +109,39 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({
     loadPdf();
   }, [file]);
 
-  const handlePageComplete = useCallback(async () => {
+  const handlePageComplete = useCallback(() => {
     const curr = currentPageRef.current;
     const total = numPagesRef.current;
 
     if (curr < total) {
-        const nextPage = curr + 1;
-        autoPlayPageRef.current = nextPage;
-        onPageChangeRef.current(nextPage, total);
-
-        try {
-          if (!pdfDocRef.current) return;
-          const page = await pdfDocRef.current.getPage(nextPage);
-          const textContent = await page.getTextContent();
-          
-          let text = "";
-          let lastTop = -1;
-          let lastHeight = 16;
-          
-          textContent.items.forEach((item: any) => {
-            const str = item.str || "";
-            const transform = item.transform;
-            if (transform && transform.length >= 6) {
-              const top = transform[5];
-              const height = transform[3] || 16;
-              if (lastTop > 0 && top - lastTop > height * 1.6) {
-                if (text.length > 0 && !text.endsWith('\n\n')) {
-                  text += '\n\n';
-                }
-              }
-              lastTop = top;
-              lastHeight = height;
-            }
-            text += str + " ";
-          });
-          
-          if (text.trim()) {
-            tts.play(text, 0, handlePageComplete);
-          }
-        } catch (e) {
-          console.error("Error autoplaying next page:", e);
-        }
+      const nextPage = curr + 1;
+      autoPlayPageRef.current = nextPage;
+      onPageChangeRef.current(nextPage, total);
     } else {
-        autoPlayPageRef.current = null;
+      autoPlayPageRef.current = null;
     }
-  }, [tts]);
+  }, []);
 
   // 2. Render Page
   useEffect(() => {
     if (!pdfDoc || !containerRef.current) return;
     
+    const currentRenderId = ++renderIdRef.current;
     let isCancelled = false;
 
     const renderPage = async () => {
-      if (isRenderingRef.current) return;
-      isRenderingRef.current = true;
+      // Cancel any in-flight PDF.js canvas render cleanly before starting the new page/zoom
+      if (renderTaskRef.current) {
+        try {
+          renderTaskRef.current.cancel();
+        } catch {}
+        renderTaskRef.current = null;
+      }
 
       try {
         const page = await pdfDoc.getPage(currentPage);
+        if (isCancelled || currentRenderId !== renderIdRef.current) return;
+
         const viewport = page.getViewport({ scale: scale });
         
         if (containerRef.current) containerRef.current.innerHTML = '';
@@ -194,8 +175,12 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({
           canvasContext: ctx!,
           viewport: viewport
         };
-        await page.render(renderContext).promise;
-        if (isCancelled) return;
+        const renderTask = page.render(renderContext);
+        renderTaskRef.current = renderTask;
+        await renderTask.promise;
+        renderTaskRef.current = null;
+
+        if (isCancelled || currentRenderId !== renderIdRef.current) return;
 
         // Highlight Layer (Subtle, theme-aware tint)
         const highlightDiv = document.createElement('div');
@@ -221,14 +206,17 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({
         pageWrapper.appendChild(textDiv);
 
         const textContent = await page.getTextContent();
+        if (isCancelled || currentRenderId !== renderIdRef.current) return;
+
         await window.pdfjsLib.renderTextLayer({
           textContentSource: textContent,
           container: textDiv,
           viewport: viewport,
           textDivs: []
         }).promise;
+        if (isCancelled || currentRenderId !== renderIdRef.current) return;
 
-        // Text Extraction
+        // Text Extraction with clean paragraph breaks (\n\n)
         const spans = Array.from(textDiv.querySelectorAll('span')) as HTMLElement[];
         let accumulatedText = "";
         const mapItems: TextMapItem[] = [];
@@ -238,6 +226,7 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({
 
         spans.forEach(span => {
           const content = span.textContent || "";
+          if (!content) return;
           const rect = span.getBoundingClientRect();
 
           if (lastTop > 0 && rect.top - lastTop > lastHeight * 1.6) {
@@ -257,12 +246,13 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({
           });
 
           lastTop = rect.top;
-          lastHeight = rect.height || 16;
+          if (rect.height > 0) lastHeight = rect.height;
         });
 
         // Group tokens into line regions
         const groups: LineRegion[] = [];
         if (mapItems.length > 0) {
+            const pageRect = pageWrapper.getBoundingClientRect();
             let currentGroup: TextMapItem[] = [mapItems[0]];
             
             const finalizeGroup = (group: TextMapItem[]) => {
@@ -278,7 +268,6 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({
                 group.forEach(it => {
                     const el = it.element;
                     const r = el.getBoundingClientRect();
-                    const pageRect = pageWrapper.getBoundingClientRect();
                     const l = r.left - pageRect.left;
                     const t = r.top - pageRect.top;
                     const right = l + r.width;
@@ -327,40 +316,79 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({
         setTextMap(mapItems);
         setLineRegions(groups);
 
+        // Always sync TTS page context so Play, Progress Bar & Prev/Next Paragraph work immediately
+        ttsSetPageContextRef.current(accumulatedText, handlePageComplete);
+
         // Text Layer Click Handler to start narrating from clicked sentence beginning
         textDiv.addEventListener('click', (e) => {
           const target = e.target as HTMLElement;
           if (target && target.tagName === 'SPAN') {
             const item = mapItems.find(it => it.element === target);
             if (item) {
+              autoPlayPageRef.current = null;
               const sentenceStartIdx = findSentenceStart(accumulatedText, item.start);
-              tts.play(accumulatedText, sentenceStartIdx, handlePageComplete);
+              ttsPlayRef.current(accumulatedText, sentenceStartIdx, handlePageComplete);
             }
           }
         });
+
+        // Seamless autoplay when advancing automatically from the previous page
+        if (autoPlayPageRef.current === currentPage) {
+          autoPlayPageRef.current = null;
+          if (accumulatedText.trim()) {
+            ttsPlayRef.current(accumulatedText, 0, handlePageComplete);
+          } else if (currentPage < numPagesRef.current) {
+            // Skip blank/image-only pages automatically during continuous narration
+            handlePageComplete();
+          }
+        }
         
         lastPageRef.current = currentPage;
 
-      } catch (err) {
-        console.error("Page render error:", err);
-      } finally {
-        isRenderingRef.current = false;
+      } catch (err: any) {
+        if (err?.name !== 'RenderingCancelledException') {
+          console.error("Page render error:", err);
+        }
       }
     };
 
     renderPage();
 
-    return () => { isCancelled = true; };
-  }, [pdfDoc, currentPage, scale, theme]);
+    return () => {
+      isCancelled = true;
+      if (renderTaskRef.current) {
+        try {
+          renderTaskRef.current.cancel();
+        } catch {}
+        renderTaskRef.current = null;
+      }
+    };
+  }, [pdfDoc, currentPage, scale, theme, handlePageComplete]);
 
   // 3. Highlight Updates
   useEffect(() => {
     const idx = tts.currentGlobalIndex;
+    const isActive = tts.state.isPlaying || tts.state.isPaused;
     const highlightDiv = containerRef.current?.querySelector('#tts-highlight') as HTMLElement;
     
-    const activeRegion = lineRegions.find(r => idx >= r.start && idx < r.end);
+    if (!highlightDiv) return;
 
-    if (activeRegion && highlightDiv) {
+    if (!isActive) {
+      highlightDiv.style.opacity = '0';
+      return;
+    }
+
+    let activeRegion = lineRegions.find(r => idx >= r.start && idx < r.end);
+    if (!activeRegion && lineRegions.length > 0 && idx > 0) {
+      for (let i = lineRegions.length - 1; i >= 0; i--) {
+        if (lineRegions[i].start <= idx) {
+          activeRegion = lineRegions[i];
+          break;
+        }
+      }
+    }
+
+    if (activeRegion) {
        const r = activeRegion.rect;
        highlightDiv.style.top = `${r.top}px`;
        highlightDiv.style.left = `${r.left}px`;
@@ -377,10 +405,10 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({
            });
            lastScrolledElementRef.current = mapItem.element;
        }
-    } else if (highlightDiv && idx === 0) {
+    } else {
        highlightDiv.style.opacity = '0';
     }
-  }, [tts.currentGlobalIndex, lineRegions, textMap]);
+  }, [tts.currentGlobalIndex, tts.state.isPlaying, tts.state.isPaused, lineRegions, textMap]);
 
   // Reset local zoom/pan when scale prop changes from control bar
   useEffect(() => {
@@ -442,13 +470,18 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({
         };
         setLocalTranslate({ ...state.translate });
       } else {
-        // When not zoomed in, vertical drag scrolls the browser viewport manually
+        // When not zoomed in, vertical drag scrolls the <main> container manually
         // since we use touch-action: none to block default browser zooming.
         if (state.lastY !== undefined) {
           const deltaY = state.lastY - touch.clientY;
           state.lastY = touch.clientY;
           if (deltaY !== 0) {
-            window.scrollBy(0, deltaY);
+            const scrollParent = containerRef.current?.closest('main');
+            if (scrollParent) {
+              scrollParent.scrollTop += deltaY;
+            } else {
+              window.scrollBy(0, deltaY);
+            }
           }
         }
       }
@@ -493,16 +526,26 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({
   const handleTouchStartWithDoubleTap = useCallback((e: React.TouchEvent) => {
     const state = touchStateRef.current;
     const now = Date.now();
-    if (now - lastTapRef.current < 300) {
-      // Double tap to reset
-      state.scale = 1;
-      state.translate = { x: 0, y: 0 };
-      setLocalScale(1);
-      setLocalTranslate({ x: 0, y: 0 });
-      setIsGestureActive(false);
+    if (e.touches.length === 1 && now - lastTapRef.current < 300) {
+      const clickX = e.touches[0].clientX;
+      const sideWidth = window.innerWidth * 0.15;
+      const isSideZone = clickX < sideWidth || clickX > window.innerWidth - sideWidth;
+
+      // Only reset local zoom on double tap in the center zone when zoomed;
+      // leave side zones to App.tsx double-tap page navigation.
+      if (!isSideZone && state.scale !== 1) {
+        state.scale = 1;
+        state.translate = { x: 0, y: 0 };
+        setLocalScale(1);
+        setLocalTranslate({ x: 0, y: 0 });
+        setIsGestureActive(false);
+        lastTapRef.current = 0;
+        return;
+      }
       lastTapRef.current = 0;
+      handleTouchStart(e);
     } else {
-      lastTapRef.current = now;
+      lastTapRef.current = e.touches.length === 1 ? now : 0;
       handleTouchStart(e);
     }
   }, [handleTouchStart]);

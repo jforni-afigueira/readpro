@@ -79,6 +79,8 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
   const onPageChangeRef = useRef(onPageChange);
   const autoPlayNextRef = useRef(false);
   const ttsPlayRef = useRef(tts.play);
+  const ttsStopRef = useRef(tts.stop);
+  const ttsSetPageContextRef = useRef(tts.setPageContext);
 
   useEffect(() => {
     currentPageRef.current = currentPage;
@@ -86,7 +88,9 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
     chaptersRef.current = chapters;
     onPageChangeRef.current = onPageChange;
     ttsPlayRef.current = tts.play;
-  }, [currentPage, chapters.length, onPageChange, tts.play]);
+    ttsStopRef.current = tts.stop;
+    ttsSetPageContextRef.current = tts.setPageContext;
+  }, [currentPage, chapters, onPageChange, tts.play, tts.stop, tts.setPageContext]);
 
   // Clean up object URLs created for EPUB images
   const cleanupObjectUrls = useCallback(() => {
@@ -315,33 +319,18 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
   const currentChapterIndex = Math.max(0, Math.min((currentPage || 1) - 1, Math.max(0, chapters.length - 1)));
   const currentChapter = chapters[currentChapterIndex];
 
-  const handleChapterComplete = useCallback(async () => {
+  const handleChapterComplete = useCallback(() => {
     const curr = currentPageRef.current;
     const total = totalChaptersRef.current;
 
     if (curr < total) {
-        const nextPage = curr + 1;
-        autoPlayNextRef.current = true;
-        onPageChangeRef.current?.(nextPage, total);
-
-        try {
-          const nextChapter = chaptersRef.current[nextPage - 1];
-          if (nextChapter) {
-            const parser = new DOMParser();
-            const doc = parser.parseFromString(nextChapter.htmlContent, 'text/html');
-            const text = doc.body.textContent || "";
-            
-            if (text.trim()) {
-              tts.play(text, 0, handleChapterComplete);
-            }
-          }
-        } catch (e) {
-          console.error("Error autoplaying next chapter:", e);
-        }
+      const nextPage = curr + 1;
+      autoPlayNextRef.current = true;
+      onPageChangeRef.current?.(nextPage, total);
     } else {
-        autoPlayNextRef.current = false;
+      autoPlayNextRef.current = false;
     }
-  }, [tts]);
+  }, []);
 
   // 2. Tokenize DOM and prepare text with clean paragraph markers (\n\n)
   useEffect(() => {
@@ -449,8 +438,21 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
     tokensRef.current = tokens;
     setChapterText(accumulatedText);
 
+    // Sync TTS page context immediately so Play, Progress Bar & Prev/Next Paragraph always match this chapter
+    ttsSetPageContextRef.current(accumulatedText, handleChapterComplete);
+
     if (contentContainerRef.current) {
       contentContainerRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    // Trigger immediate synchronous autoplay with exact tokenized offsets when advancing chapters automatically
+    if (autoPlayNextRef.current) {
+      autoPlayNextRef.current = false;
+      if (accumulatedText.trim()) {
+        ttsPlayRef.current(accumulatedText, 0, handleChapterComplete);
+      } else if (currentPageRef.current < totalChaptersRef.current) {
+        handleChapterComplete();
+      }
     }
 
   }, [currentChapter, handleChapterComplete]);
@@ -545,12 +547,16 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
 
   const handleNextChapter = useCallback(() => {
     if (currentPage < chapters.length) {
+      autoPlayNextRef.current = false;
+      ttsStopRef.current();
       onPageChangeRef.current?.(currentPage + 1, chapters.length);
     }
   }, [currentPage, chapters.length]);
 
   const handlePrevChapter = useCallback(() => {
     if (currentPage > 1) {
+      autoPlayNextRef.current = false;
+      ttsStopRef.current();
       onPageChangeRef.current?.(currentPage - 1, chapters.length);
     }
   }, [currentPage, chapters.length]);
@@ -648,6 +654,8 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
                             <button
                               key={idx}
                               onClick={() => {
+                                autoPlayNextRef.current = false;
+                                ttsStopRef.current();
                                 onPageChangeRef.current?.(item.targetChapterIndex, chapters.length);
                                 setIsTocOpen(false);
                               }}

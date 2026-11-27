@@ -299,18 +299,17 @@ const App: React.FC = () => {
       tts.pause();
     } else if (tts.state.isPaused) {
       tts.resume();
+    } else if (tts.totalLength > 0) {
+      // Uses the page/chapter text and auto-advance callback registered by PDFViewer / EpubViewer
+      tts.play(undefined, 0);
     } else {
       const bridge = document.getElementById('pdf-data-bridge');
       const text = bridge?.getAttribute('data-text') || "";
       if (text) {
-        tts.play(text, 0, () => {
-           if (currentPage < totalPages) {
-             setCurrentPage(p => p + 1);
-           }
-        });
+        tts.play(text, 0);
       }
     }
-  }, [tts, totalPages, currentPage]);
+  }, [tts]);
 
   // --- View Control Handlers ---
   const handleZoomIn = useCallback(() => setScale(s => Math.min(s + 0.25, 4.0)), []);
@@ -337,7 +336,11 @@ const App: React.FC = () => {
   // Global Keyboard Shortcuts
   useEffect(() => {
     const handleKeyShortcuts = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement
+      ) {
         return;
       }
 
@@ -359,12 +362,58 @@ const App: React.FC = () => {
       } else if (e.altKey && (e.key === 'u' || e.key === 'U' || e.key === 'l' || e.key === 'L')) {
         e.preventDefault();
         fileInputRef.current?.click();
+      } else if (e.altKey && (e.key === 'k' || e.key === 'K')) {
+        e.preventDefault();
+        togglePlay();
+      } else if (e.key === ' ' && !e.altKey && !e.ctrlKey && !e.metaKey) {
+        // Avoid double-triggering if a button currently has focus
+        if (!(e.target instanceof HTMLButtonElement) && file) {
+          e.preventDefault();
+          togglePlay();
+        }
+      } else if (e.key === 'Escape') {
+        if (isHelpOpen) {
+          setIsHelpOpen(false);
+        } else if (isTTSSettingsOpen) {
+          setIsTTSSettingsOpen(false);
+        } else if (isBookmarksOpen) {
+          setIsBookmarksOpen(false);
+        } else if (isHistoryOpen) {
+          setIsHistoryOpen(false);
+        } else if (tts.state.isPlaying || tts.state.isPaused) {
+          e.preventDefault();
+          tts.stop();
+        }
+      } else if (e.key === 'ArrowLeft' && !e.ctrlKey && !e.metaKey && file) {
+        e.preventDefault();
+        tts.skipParagraph('prev');
+      } else if (e.key === 'ArrowRight' && !e.ctrlKey && !e.metaKey && file) {
+        e.preventDefault();
+        tts.skipParagraph('next');
+      } else if ((e.key === 'PageUp' || e.key === '[') && !e.ctrlKey && !e.metaKey && file) {
+        e.preventDefault();
+        handlePageJump(currentPage - 1);
+      } else if ((e.key === 'PageDown' || e.key === ']') && !e.ctrlKey && !e.metaKey && file) {
+        e.preventDefault();
+        handlePageJump(currentPage + 1);
       }
     };
 
     window.addEventListener('keydown', handleKeyShortcuts);
     return () => window.removeEventListener('keydown', handleKeyShortcuts);
-  }, [toggleCurrentPageBookmark, getCurrentPageSnippet]);
+  }, [
+    toggleCurrentPageBookmark,
+    getCurrentPageSnippet,
+    togglePlay,
+    handlePageJump,
+    currentPage,
+    file,
+    tts,
+    isHelpOpen,
+    isTTSSettingsOpen,
+    isBookmarksOpen,
+    isHistoryOpen,
+  ]);
 
   // --- Voice Command Integration ---
   const { isListening, toggleListening, lastCommand } = useVoiceCommands({
