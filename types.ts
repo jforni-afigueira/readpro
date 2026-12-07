@@ -41,13 +41,21 @@ export interface TextMapItem {
   element: HTMLElement;
 }
 
+import type { TTSEngine, GeminiTTSConfig } from './utils/geminiTTS';
+
+export type { TTSEngine, GeminiTTSConfig };
+
 export interface TTSState {
   isPlaying: boolean;
   isPaused: boolean;
+  isLoadingAudio: boolean;
   rate: number;
   pitch: number;
   voiceURI: string | null;
   volume: number;
+  engine: TTSEngine;
+  geminiConfig: GeminiTTSConfig;
+  lastError: string | null;
 }
 
 export interface SmartTTSHook {
@@ -62,6 +70,9 @@ export interface SmartTTSHook {
   setRate: (rate: number) => void;
   setPitch: (pitch: number) => void;
   setVoice: (voiceURI: string) => void;
+  setEngine: (engine: TTSEngine) => void;
+  updateGeminiConfig: (updates: Partial<GeminiTTSConfig>) => void;
+  clearError: () => void;
   getVoices: () => SpeechSynthesisVoice[];
   state: TTSState;
   currentGlobalIndex: number;

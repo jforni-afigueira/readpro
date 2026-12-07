@@ -1,14 +1,23 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
-import { TTSState } from '../types';
+import { TTSState, TTSEngine, GeminiTTSConfig } from '../types';
+import {
+  loadGeminiTTSConfig,
+  saveGeminiTTSConfig,
+  synthesizeWithGeminiTTS,
+  clearGeminiAudioCache,
+} from '../utils/geminiTTS';
 
 const TTS_SETTINGS_KEY = 'leitor_pro_tts_settings_v1';
 
-// Global keeper to prevent browser garbage collection from killing active utterances
+// Global keeper to prevent browser garbage collection from killing active Web Speech utterances
 const activeUtteranceKeeper = new Set<SpeechSynthesisUtterance>();
 
-// Keep a small sliding window queued in the browser's SpeechSynthesis engine
-// so transitions between sentences happen seamlessly without losing user-gesture authorization on mobile.
+// Sliding window size for native Web Speech API
 const QUEUE_AHEAD_COUNT = 3;
+
+// Tiny silent WAV data URI to unlock a persistent HTMLAudioElement synchronously on iOS/Android user gestures
+const SILENT_WAV_DATA_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
 interface TextChunk {
   text: string;
@@ -16,14 +25,27 @@ interface TextChunk {
   end: number;
 }
 
-// Split chapter/page text into natural, digestible chunks (~180-240 chars)
-// This avoids Android's ~4000-char utterance limit AND Chrome Desktop's ~15s freeze bug.
-function splitTextIntoChunks(fullText: string): TextChunk[] {
+// Split chapter/page text into chunks sized for either native SpeechSynthesis (~200 chars)
+// or Gemini TTS (~520 chars for low latency + smooth prefetching).
+function splitTextIntoChunks(fullText: string, maxChunkLen = 220): TextChunk[] {
   if (!fullText || !fullText.trim()) return [];
 
   const chunks: TextChunk[] = [];
   const sentenceRegex = /[^.!?\n\r]+(?:[.!?\n\r]+|$)/g;
   let match: RegExpExecArray | null;
+
+  let accText = '';
+  let accStart = -1;
+  let accEnd = 0;
+
+  const flushAcc = () => {
+    if (accText.trim().length > 0 && accStart !== -1) {
+      chunks.push({ text: accText, start: accStart, end: accEnd });
+    }
+    accText = '';
+    accStart = -1;
+    accEnd = 0;
+  };
 
   while ((match = sentenceRegex.exec(fullText)) !== null) {
     const rawSentence = match[0];
@@ -32,10 +54,31 @@ function splitTextIntoChunks(fullText: string): TextChunk[] {
 
     if (!rawSentence.trim()) continue;
 
-    if (rawSentence.length <= 220) {
+    // For Gemini larger chunks, coalesce adjacent short sentences up to maxChunkLen
+    if (maxChunkLen > 260 && rawSentence.length <= maxChunkLen) {
+      if (accStart === -1) {
+        accStart = start;
+        accText = rawSentence;
+        accEnd = end;
+      } else if (accText.length + rawSentence.length <= maxChunkLen && !accText.includes('\n\n')) {
+        accText += fullText.slice(accEnd, start) + rawSentence;
+        accEnd = end;
+      } else {
+        flushAcc();
+        accStart = start;
+        accText = rawSentence;
+        accEnd = end;
+      }
+      continue;
+    }
+
+    flushAcc();
+
+    if (rawSentence.length <= maxChunkLen) {
       chunks.push({ text: rawSentence, start, end });
     } else {
       // Subdivide extra-long sentences at punctuation or word boundaries
+      const subMax = Math.max(180, maxChunkLen - 40);
       const subRegex = /[^,;:—–\s]+(?:[,;:—–\s]+|$)/g;
       let subMatch: RegExpExecArray | null;
       let currentSubText = '';
@@ -43,11 +86,11 @@ function splitTextIntoChunks(fullText: string): TextChunk[] {
 
       while ((subMatch = subRegex.exec(rawSentence)) !== null) {
         const piece = subMatch[0];
-        if (currentSubText.length + piece.length > 180 && currentSubText.trim().length > 0) {
+        if (currentSubText.length + piece.length > subMax && currentSubText.trim().length > 0) {
           chunks.push({
             text: currentSubText,
             start: subStart,
-            end: subStart + currentSubText.length
+            end: subStart + currentSubText.length,
           });
           subStart += currentSubText.length;
           currentSubText = piece;
@@ -60,16 +103,16 @@ function splitTextIntoChunks(fullText: string): TextChunk[] {
         chunks.push({
           text: currentSubText,
           start: subStart,
-          end: start + rawSentence.length
+          end: start + rawSentence.length,
         });
       }
     }
   }
 
+  flushAcc();
   return chunks.length > 0 ? chunks : [{ text: fullText, start: 0, end: fullText.length }];
 }
 
-// Snap an arbitrary character offset back to the start of its word so resuming sounds natural
 function snapToWordStart(text: string, index: number): number {
   if (index <= 0) return 0;
   if (index >= text.length) return Math.max(0, text.length - 1);
@@ -80,11 +123,8 @@ function snapToWordStart(text: string, index: number): number {
   return pos;
 }
 
-// Compute paragraph start offsets for reliable Previous/Next Paragraph navigation
 function getParagraphStarts(text: string): number[] {
   const starts: number[] = [];
-
-  // Find first non-whitespace char
   const firstNonSpace = text.search(/\S/);
   if (firstNonSpace !== -1) {
     starts.push(firstNonSpace);
@@ -106,8 +146,6 @@ function getParagraphStarts(text: string): number[] {
     }
   }
 
-  // Fallback: if text had no real paragraph breaks (only 1 start) and is long,
-  // cluster by sentence boundaries (~200 chars) so navigation still works smoothly.
   if (starts.length <= 1 && text.length > 220) {
     const sRegex = /([.!?]\s+)/g;
     let match: RegExpExecArray | null;
@@ -140,6 +178,7 @@ export function useSmartTTS() {
           pitch: typeof parsed.pitch === 'number' ? parsed.pitch : 1.0,
           voiceURI: typeof parsed.voiceURI === 'string' ? parsed.voiceURI : null,
           volume: typeof parsed.volume === 'number' ? parsed.volume : 1.0,
+          engine: parsed.engine === 'gemini' ? ('gemini' as TTSEngine) : ('browser' as TTSEngine),
         };
       }
     } catch {}
@@ -148,22 +187,27 @@ export function useSmartTTS() {
       pitch: 1.0,
       voiceURI: null,
       volume: 1.0,
+      engine: 'browser' as TTSEngine,
     };
   };
 
   const initialSettings = getInitialSettings();
+  const initialGeminiConfig = loadGeminiTTSConfig();
 
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [state, setState] = useState<TTSState>({
     isPlaying: false,
     isPaused: false,
+    isLoadingAudio: false,
     rate: initialSettings.rate,
     pitch: initialSettings.pitch,
     voiceURI: initialSettings.voiceURI,
     volume: initialSettings.volume,
+    engine: initialSettings.engine,
+    geminiConfig: initialGeminiConfig,
+    lastError: null,
   });
 
-  // Reactive totalLength so PlayerBar progress bar & paragraph buttons stay accurate even before Play
   const [totalLength, setTotalLength] = useState(0);
   const [currentGlobalIndex, setCurrentGlobalIndex] = useState(0);
 
@@ -179,33 +223,43 @@ export function useSmartTTS() {
   const pitchRef = useRef(initialSettings.pitch);
   const volumeRef = useRef(initialSettings.volume);
   const voiceURIRef = useRef<string | null>(initialSettings.voiceURI);
+  const engineRef = useRef<TTSEngine>(initialSettings.engine);
+  const geminiConfigRef = useRef<GeminiTTSConfig>(initialGeminiConfig);
 
-  // Monotonically increasing session ID: invalidates stale async onend/onerror callbacks after cancel()
+  // Monotonically increasing session ID: invalidates stale async callbacks after cancel/stop
   const playbackIdRef = useRef<number>(0);
 
-  // Fallback interpolation & stall watchdog timers
+  // Native Web Speech timers
   const fallbackTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const watchdogTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const chunkStartTimeRef = useRef<number>(0);
   const lastActivityTimeRef = useRef<number>(0);
   const boundaryFiredRecentlyRef = useRef<boolean>(false);
 
+  // Gemini HTML5 Audio element + abort controller + sync timer
+  const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const audioUnlockedRef = useRef<boolean>(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const geminiProgressTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const activeModeRef = useRef<TTSEngine>('browser');
+
   const updateGlobalIndex = useCallback((idx: number) => {
     currentGlobalIndexRef.current = idx;
     setCurrentGlobalIndex(idx);
   }, []);
 
-  // Keep refs synced with state
   useEffect(() => {
     rateRef.current = state.rate;
     pitchRef.current = state.pitch;
     volumeRef.current = state.volume;
     voiceURIRef.current = state.voiceURI;
+    engineRef.current = state.engine;
+    geminiConfigRef.current = state.geminiConfig;
     isPlayingRef.current = state.isPlaying;
     isPausedRef.current = state.isPaused;
   }, [state]);
 
-  const persistSettings = useCallback((updates: Partial<TTSState>) => {
+  const persistSettings = useCallback((updates: Record<string, any>) => {
     try {
       const current = localStorage.getItem(TTS_SETTINGS_KEY);
       const prev = current ? JSON.parse(current) : {};
@@ -214,7 +268,32 @@ export function useSmartTTS() {
     } catch {}
   }, []);
 
-  // Sorting Logic - Portuguese Priority, Natural/Neural Priority
+  // Ensure a single reusable HTMLAudioElement exists and is unlocked during user gesture (iOS/Android safety)
+  const ensureAudioElement = useCallback((unlockNow = false): HTMLAudioElement => {
+    if (!audioElRef.current) {
+      const el = new Audio();
+      el.preload = 'auto';
+      audioElRef.current = el;
+    }
+    const el = audioElRef.current;
+    if (unlockNow && !audioUnlockedRef.current) {
+      try {
+        el.src = SILENT_WAV_DATA_URI;
+        el.volume = 0.01;
+        const p = el.play();
+        if (p && typeof p.then === 'function') {
+          p.then(() => {
+            el.pause();
+            el.volume = volumeRef.current ?? 1.0;
+            audioUnlockedRef.current = true;
+          }).catch(() => {});
+        }
+      } catch {}
+    }
+    return el;
+  }, []);
+
+  // Sorting Logic for native voices
   const sortVoices = (voiceList: SpeechSynthesisVoice[]) => {
     if (!Array.isArray(voiceList)) return [];
     const ptVoices = voiceList.filter(
@@ -279,6 +358,13 @@ export function useSmartTTS() {
 
     return () => {
       playbackIdRef.current++;
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+      if (audioElRef.current) {
+        audioElRef.current.pause();
+        audioElRef.current.src = '';
+      }
       if (synth.current) synth.current.cancel();
     };
   }, []);
@@ -292,24 +378,46 @@ export function useSmartTTS() {
       clearInterval(watchdogTimerRef.current);
       watchdogTimerRef.current = null;
     }
+    if (geminiProgressTimerRef.current) {
+      clearInterval(geminiProgressTimerRef.current);
+      geminiProgressTimerRef.current = null;
+    }
   }, []);
+
+  const cancelAllEngines = useCallback(() => {
+    stopTimers();
+    activeUtteranceKeeper.clear();
+
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+
+    if (audioElRef.current) {
+      audioElRef.current.onended = null;
+      audioElRef.current.onerror = null;
+      audioElRef.current.pause();
+      try {
+        audioElRef.current.currentTime = 0;
+      } catch {}
+    }
+
+    if (synth.current && (synth.current.speaking || synth.current.pending || synth.current.paused)) {
+      synth.current.cancel();
+    }
+  }, [stopTimers]);
 
   const stop = useCallback(() => {
     playbackIdRef.current++;
-    stopTimers();
-    activeUtteranceKeeper.clear();
-    if (synth.current) {
-      synth.current.cancel();
-    }
+    cancelAllEngines();
     currentChunkIndexRef.current = 0;
     nextChunkToQueueRef.current = 0;
     isPlayingRef.current = false;
     isPausedRef.current = false;
     updateGlobalIndex(0);
-    setState(s => ({ ...s, isPlaying: false, isPaused: false }));
-  }, [stopTimers, updateGlobalIndex]);
+    setState(s => ({ ...s, isPlaying: false, isPaused: false, isLoadingAudio: false }));
+  }, [cancelAllEngines, updateGlobalIndex]);
 
-  // Register current page/chapter text and completion handler without auto-starting playback
   const setPageContext = useCallback((text: string, onComplete?: () => void) => {
     fullTextRef.current = text || '';
     setTotalLength((text || '').length);
@@ -317,12 +425,15 @@ export function useSmartTTS() {
       onCompleteRef.current = onComplete;
     }
     if (!isPlayingRef.current && !isPausedRef.current) {
-      chunksRef.current = splitTextIntoChunks(text || '');
+      const maxLen = engineRef.current === 'gemini' ? 540 : 220;
+      chunksRef.current = splitTextIntoChunks(text || '', maxLen);
     }
   }, []);
 
-  // Internal helper: enqueue a single chunk for a specific playback session
-  const enqueueChunk = useCallback(
+  // =========================================================================
+  // ENGINE A: NATIVE BROWSER WEB SPEECH (Sliding Window + Stall Watchdog)
+  // =========================================================================
+  const enqueueBrowserChunk = useCallback(
     (chunkIndex: number, sessionId: number, firstChunkInternalOffset = 0) => {
       if (!synth.current) return;
       if (sessionId !== playbackIdRef.current) return;
@@ -332,23 +443,20 @@ export function useSmartTTS() {
 
       const chunk = chunks[chunkIndex];
       const textToSpeak =
-        firstChunkInternalOffset > 0
-          ? chunk.text.slice(firstChunkInternalOffset)
-          : chunk.text;
+        firstChunkInternalOffset > 0 ? chunk.text.slice(firstChunkInternalOffset) : chunk.text;
 
       if (!textToSpeak.trim()) {
-        // Skip empty chunk and advance window
         if (chunkIndex === chunks.length - 1) {
           stopTimers();
           isPlayingRef.current = false;
           isPausedRef.current = false;
-          setState(s => ({ ...s, isPlaying: false, isPaused: false }));
+          setState(s => ({ ...s, isPlaying: false, isPaused: false, isLoadingAudio: false }));
           onCompleteRef.current?.();
         } else {
           const nextToQueue = nextChunkToQueueRef.current;
           if (nextToQueue < chunks.length) {
             nextChunkToQueueRef.current = nextToQueue + 1;
-            enqueueChunk(nextToQueue, sessionId, 0);
+            enqueueBrowserChunk(nextToQueue, sessionId, 0);
           }
         }
         return;
@@ -378,10 +486,7 @@ export function useSmartTTS() {
         chunkStartTimeRef.current = Date.now();
         lastActivityTimeRef.current = Date.now();
 
-        // Fallback highlight interpolation for engines that don't emit onboundary (common on Android)
-        if (fallbackTimerRef.current) {
-          clearInterval(fallbackTimerRef.current);
-        }
+        if (fallbackTimerRef.current) clearInterval(fallbackTimerRef.current);
         fallbackTimerRef.current = setInterval(() => {
           if (sessionId !== playbackIdRef.current || !isPlayingRef.current || isPausedRef.current) {
             return;
@@ -408,7 +513,6 @@ export function useSmartTTS() {
       const handleChunkFinished = (wasError: boolean, errorType?: string) => {
         activeUtteranceKeeper.delete(u);
         if (sessionId !== playbackIdRef.current) return;
-
         lastActivityTimeRef.current = Date.now();
 
         if (wasError && (errorType === 'canceled' || errorType === 'interrupted')) {
@@ -420,21 +524,19 @@ export function useSmartTTS() {
           fallbackTimerRef.current = null;
         }
 
-        // Last chunk completed -> finish page & trigger onComplete
         if (chunkIndex >= chunks.length - 1) {
           stopTimers();
           isPlayingRef.current = false;
           isPausedRef.current = false;
-          setState(s => ({ ...s, isPlaying: false, isPaused: false }));
+          setState(s => ({ ...s, isPlaying: false, isPaused: false, isLoadingAudio: false }));
           onCompleteRef.current?.();
           return;
         }
 
-        // Slide the queue window forward by 1 chunk
         const nextToQueue = nextChunkToQueueRef.current;
         if (nextToQueue < chunks.length) {
           nextChunkToQueueRef.current = nextToQueue + 1;
-          enqueueChunk(nextToQueue, sessionId, 0);
+          enqueueBrowserChunk(nextToQueue, sessionId, 0);
         }
       };
 
@@ -452,32 +554,15 @@ export function useSmartTTS() {
     [stopTimers, updateGlobalIndex]
   );
 
-  const play = useCallback(
-    (textArg?: string, startOffset = 0, onComplete?: () => void) => {
-      const text = textArg !== undefined ? textArg : fullTextRef.current;
-      if (!text || !text.trim() || !synth.current) return;
+  const startBrowserPlayback = useCallback(
+    (text: string, startOffset: number, sessionId: number) => {
+      if (!synth.current) return;
+      activeModeRef.current = 'browser';
 
-      // Invalidate any prior session BEFORE calling cancel() so stale callbacks are ignored
-      const sessionId = ++playbackIdRef.current;
-      stopTimers();
-      activeUtteranceKeeper.clear();
-
-      if (synth.current.speaking || synth.current.pending || synth.current.paused) {
-        synth.current.cancel();
-      }
-
-      fullTextRef.current = text;
-      setTotalLength(text.length);
-      if (onComplete !== undefined) {
-        onCompleteRef.current = onComplete;
-      }
-
-      const chunks = splitTextIntoChunks(text);
+      const chunks = splitTextIntoChunks(text, 220);
       chunksRef.current = chunks;
 
       const clampedOffset = Math.max(0, Math.min(startOffset, Math.max(0, text.length - 1)));
-
-      // Find chunk containing clampedOffset
       let targetChunkIndex = 0;
       let internalOffset = 0;
 
@@ -502,19 +587,16 @@ export function useSmartTTS() {
       isPausedRef.current = false;
       lastActivityTimeRef.current = Date.now();
 
-      setState(s => ({ ...s, isPlaying: true, isPaused: false }));
+      setState(s => ({ ...s, isPlaying: true, isPaused: false, isLoadingAudio: false }));
       updateGlobalIndex(clampedOffset);
 
-      // Enqueue initial sliding window synchronously inside user gesture
       const windowEnd = Math.min(chunks.length, targetChunkIndex + QUEUE_AHEAD_COUNT);
       nextChunkToQueueRef.current = windowEnd;
 
       for (let i = targetChunkIndex; i < windowEnd; i++) {
-        enqueueChunk(i, sessionId, i === targetChunkIndex ? internalOffset : 0);
+        enqueueBrowserChunk(i, sessionId, i === targetChunkIndex ? internalOffset : 0);
       }
 
-      // Stall watchdog: recovers gracefully if mobile engine drops an onend event silently
-      // Never calls pause()/resume() (which breaks Android & iOS TTS!)
       watchdogTimerRef.current = setInterval(() => {
         if (sessionId !== playbackIdRef.current || !isPlayingRef.current || isPausedRef.current) {
           return;
@@ -525,45 +607,257 @@ export function useSmartTTS() {
         if (!synth.current.speaking && !synth.current.pending && idleMs > 1800) {
           const nextIdx = currentChunkIndexRef.current + 1;
           if (nextIdx < chunksRef.current.length) {
-            // Silently stalled between chunks -> kick off next window cleanly
             const newSessionId = ++playbackIdRef.current;
             const newWindowEnd = Math.min(chunksRef.current.length, nextIdx + QUEUE_AHEAD_COUNT);
             nextChunkToQueueRef.current = newWindowEnd;
             lastActivityTimeRef.current = Date.now();
             for (let i = nextIdx; i < newWindowEnd; i++) {
-              enqueueChunk(i, newSessionId, 0);
+              enqueueBrowserChunk(i, newSessionId, 0);
             }
           } else {
             stopTimers();
             isPlayingRef.current = false;
             isPausedRef.current = false;
-            setState(s => ({ ...s, isPlaying: false, isPaused: false }));
+            setState(s => ({ ...s, isPlaying: false, isPaused: false, isLoadingAudio: false }));
             onCompleteRef.current?.();
           }
         }
       }, 900);
     },
-    [stopTimers, updateGlobalIndex, enqueueChunk]
+    [enqueueBrowserChunk, stopTimers, updateGlobalIndex]
   );
 
-  // Universal Pause: cancels native synthesis while preserving exact currentGlobalIndex.
-  // Works reliably across Android Chrome, iOS Safari, Chrome Desktop, Firefox and Edge
-  // (unlike native speechSynthesis.pause() which is broken on Android and unstable on iOS).
+  // =========================================================================
+  // ENGINE B: GEMINI 3.8 FLASH / LITE TTS (HTMLAudio + Prefetch + Auto Fallback)
+  // =========================================================================
+  const playGeminiChunk = useCallback(
+    async (chunkIndex: number, sessionId: number, firstChunkInternalOffset = 0) => {
+      if (sessionId !== playbackIdRef.current) return;
+      const chunks = chunksRef.current;
+      if (chunkIndex < 0 || chunkIndex >= chunks.length) {
+        stopTimers();
+        isPlayingRef.current = false;
+        isPausedRef.current = false;
+        setState(s => ({ ...s, isPlaying: false, isPaused: false, isLoadingAudio: false }));
+        onCompleteRef.current?.();
+        return;
+      }
+
+      const chunk = chunks[chunkIndex];
+      const textToSpeak =
+        firstChunkInternalOffset > 0 ? chunk.text.slice(firstChunkInternalOffset) : chunk.text;
+      const baseStart = chunk.start + firstChunkInternalOffset;
+
+      if (!textToSpeak.trim()) {
+        playGeminiChunk(chunkIndex + 1, sessionId, 0);
+        return;
+      }
+
+      currentChunkIndexRef.current = chunkIndex;
+      updateGlobalIndex(baseStart);
+
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
+      setState(s => ({ ...s, isPlaying: true, isPaused: false, isLoadingAudio: true }));
+
+      try {
+        const audioUrl = await synthesizeWithGeminiTTS(
+          textToSpeak,
+          geminiConfigRef.current,
+          controller.signal
+        );
+
+        if (sessionId !== playbackIdRef.current) return;
+
+        // Immediately prefetch the next chunk in the background so transitions are seamless
+        const nextChunk = chunks[chunkIndex + 1];
+        if (nextChunk && nextChunk.text.trim()) {
+          synthesizeWithGeminiTTS(nextChunk.text, geminiConfigRef.current, controller.signal).catch(
+            () => {}
+          );
+        }
+
+        const audio = ensureAudioElement(false);
+        audio.src = audioUrl;
+        audio.playbackRate = rateRef.current;
+        audio.volume = volumeRef.current ?? 1.0;
+
+        // Smooth real-time highlight tracking using exact audio progress ratio
+        if (geminiProgressTimerRef.current) clearInterval(geminiProgressTimerRef.current);
+        geminiProgressTimerRef.current = setInterval(() => {
+          if (sessionId !== playbackIdRef.current || !isPlayingRef.current || isPausedRef.current) {
+            return;
+          }
+          if (audio.duration && isFinite(audio.duration) && audio.duration > 0) {
+            const ratio = Math.max(0, Math.min(1, audio.currentTime / audio.duration));
+            const spanLen = Math.max(1, chunk.end - baseStart);
+            const estimatedIdx = Math.min(chunk.end - 1, baseStart + Math.floor(ratio * spanLen));
+            updateGlobalIndex(estimatedIdx);
+          }
+        }, 110);
+
+        audio.onended = () => {
+          if (sessionId !== playbackIdRef.current) return;
+          if (geminiProgressTimerRef.current) {
+            clearInterval(geminiProgressTimerRef.current);
+            geminiProgressTimerRef.current = null;
+          }
+          if (chunkIndex >= chunks.length - 1) {
+            stopTimers();
+            isPlayingRef.current = false;
+            isPausedRef.current = false;
+            setState(s => ({ ...s, isPlaying: false, isPaused: false, isLoadingAudio: false }));
+            onCompleteRef.current?.();
+          } else {
+            playGeminiChunk(chunkIndex + 1, sessionId, 0);
+          }
+        };
+
+        audio.onerror = () => {
+          if (sessionId !== playbackIdRef.current) return;
+          if (geminiProgressTimerRef.current) {
+            clearInterval(geminiProgressTimerRef.current);
+            geminiProgressTimerRef.current = null;
+          }
+          setState(s => ({
+            ...s,
+            isLoadingAudio: false,
+            lastError: 'Falha ao reproduzir áudio Gemini. Usando voz nativa do navegador.',
+          }));
+          const fallbackSession = ++playbackIdRef.current;
+          startBrowserPlayback(fullTextRef.current, baseStart, fallbackSession);
+        };
+
+        setState(s => ({ ...s, isLoadingAudio: false, lastError: null }));
+        await audio.play();
+      } catch (err: any) {
+        if (sessionId !== playbackIdRef.current || err?.name === 'AbortError') return;
+
+        const reason = err?.message || 'Erro de conexão com a API Gemini';
+        console.warn('Gemini TTS falhou, ativando fallback para voz nativa:', reason);
+
+        setState(s => ({
+          ...s,
+          isLoadingAudio: false,
+          lastError: `Gemini TTS indisponível (${reason}). Alternado automaticamente para voz nativa.`,
+        }));
+
+        // Seamless automatic fallback to Browser TTS from the exact same text offset
+        const fallbackSession = ++playbackIdRef.current;
+        startBrowserPlayback(fullTextRef.current, baseStart, fallbackSession);
+      }
+    },
+    [ensureAudioElement, startBrowserPlayback, stopTimers, updateGlobalIndex]
+  );
+
+  // =========================================================================
+  // UNIFIED PUBLIC PLAYBACK API
+  // =========================================================================
+  const play = useCallback(
+    (textArg?: string, startOffset = 0, onComplete?: () => void) => {
+      const text = textArg !== undefined ? textArg : fullTextRef.current;
+      if (!text || !text.trim()) return;
+
+      const sessionId = ++playbackIdRef.current;
+      cancelAllEngines();
+
+      fullTextRef.current = text;
+      setTotalLength(text.length);
+      if (onComplete !== undefined) {
+        onCompleteRef.current = onComplete;
+      }
+
+      const useGemini =
+        engineRef.current === 'gemini' &&
+        Boolean(geminiConfigRef.current.apiKey?.trim()) &&
+        (typeof navigator === 'undefined' || navigator.onLine !== false);
+
+      if (useGemini) {
+        activeModeRef.current = 'gemini';
+        // Unlock audio synchronously within user gesture before async fetch
+        ensureAudioElement(true);
+
+        const chunks = splitTextIntoChunks(text, 540);
+        chunksRef.current = chunks;
+
+        const clampedOffset = Math.max(0, Math.min(startOffset, Math.max(0, text.length - 1)));
+        let targetChunkIndex = 0;
+        let internalOffset = 0;
+
+        if (clampedOffset > 0) {
+          const idx = chunks.findIndex(c => clampedOffset >= c.start && clampedOffset < c.end);
+          if (idx !== -1) {
+            targetChunkIndex = idx;
+            internalOffset = Math.max(0, clampedOffset - chunks[idx].start);
+          } else {
+            for (let i = chunks.length - 1; i >= 0; i--) {
+              if (chunks[i].start <= clampedOffset) {
+                targetChunkIndex = i;
+                internalOffset = 0;
+                break;
+              }
+            }
+          }
+        }
+
+        isPlayingRef.current = true;
+        isPausedRef.current = false;
+        setState(s => ({ ...s, isPlaying: true, isPaused: false, isLoadingAudio: true, lastError: null }));
+        playGeminiChunk(targetChunkIndex, sessionId, internalOffset);
+      } else {
+        if (engineRef.current === 'gemini' && !geminiConfigRef.current.apiKey?.trim()) {
+          setState(s => ({
+            ...s,
+            lastError: 'Informe sua Gemini API Key em Configurações → Voz & Áudio (usando voz nativa).',
+          }));
+        }
+        startBrowserPlayback(text, startOffset, sessionId);
+      }
+    },
+    [cancelAllEngines, ensureAudioElement, playGeminiChunk, startBrowserPlayback]
+  );
+
   const pause = useCallback(() => {
     if (!isPlayingRef.current && !isPausedRef.current) return;
-    playbackIdRef.current++;
-    stopTimers();
-    activeUtteranceKeeper.clear();
-    if (synth.current) {
-      synth.current.cancel();
+
+    // Native instant pause for Gemini HTML5 Audio (0 API re-calls on resume!)
+    if (activeModeRef.current === 'gemini' && audioElRef.current && !audioElRef.current.ended) {
+      audioElRef.current.pause();
+      isPlayingRef.current = false;
+      isPausedRef.current = true;
+      setState(s => ({ ...s, isPlaying: false, isPaused: true, isLoadingAudio: false }));
+      return;
     }
+
+    // Universal cancel-and-remember pause for native Browser SpeechSynthesis
+    playbackIdRef.current++;
+    cancelAllEngines();
     isPlayingRef.current = false;
     isPausedRef.current = true;
-    setState(s => ({ ...s, isPlaying: false, isPaused: true }));
-  }, [stopTimers]);
+    setState(s => ({ ...s, isPlaying: false, isPaused: true, isLoadingAudio: false }));
+  }, [cancelAllEngines]);
 
-  // Universal Resume: restarts cleanly from the start of the paused word
   const resume = useCallback(() => {
+    // Instant millisecond-exact resume for paused Gemini audio
+    if (
+      activeModeRef.current === 'gemini' &&
+      audioElRef.current &&
+      audioElRef.current.src &&
+      audioElRef.current.paused &&
+      !audioElRef.current.ended
+    ) {
+      audioElRef.current.playbackRate = rateRef.current;
+      isPlayingRef.current = true;
+      isPausedRef.current = false;
+      setState(s => ({ ...s, isPlaying: true, isPaused: false }));
+      audioElRef.current.play().catch(() => {
+        const text = fullTextRef.current;
+        if (text) play(text, snapToWordStart(text, currentGlobalIndexRef.current), onCompleteRef.current);
+      });
+      return;
+    }
+
     const text = fullTextRef.current;
     if (!text || !text.trim()) return;
     const resumePos = snapToWordStart(text, currentGlobalIndexRef.current);
@@ -585,16 +879,12 @@ export function useSmartTTS() {
     (charOffset: number) => {
       const text = fullTextRef.current;
       if (!text) return;
-      const newPos = Math.max(
-        0,
-        Math.min(currentGlobalIndexRef.current + charOffset, text.length - 1)
-      );
+      const newPos = Math.max(0, Math.min(currentGlobalIndexRef.current + charOffset, text.length - 1));
       play(text, snapToWordStart(text, newPos), onCompleteRef.current);
     },
     [play]
   );
 
-  // Navigate directly by paragraph (previous / next paragraph)
   const skipParagraph = useCallback(
     (direction: 'prev' | 'next' | -1 | 1) => {
       const text = fullTextRef.current;
@@ -615,21 +905,16 @@ export function useSmartTTS() {
             break;
           }
         }
-
-        // If > 25 chars into current paragraph, rewind to start of this paragraph;
-        // otherwise go to the previous paragraph.
         if (currentPos - paragraphStarts[currentPIdx] > 25) {
           targetIndex = paragraphStarts[currentPIdx];
         } else {
           targetIndex = paragraphStarts[Math.max(0, currentPIdx - 1)];
         }
       } else {
-        // Find next paragraph strictly after current position
         const nextP = paragraphStarts.find(pos => pos > currentPos + 5);
         if (nextP !== undefined) {
           targetIndex = nextP;
         } else {
-          // Already on last paragraph -> jump ahead or finish
           const fallbackNext = Math.min(currentPos + 120, Math.max(0, text.length - 1));
           targetIndex = snapToWordStart(text, fallbackNext);
         }
@@ -646,6 +931,13 @@ export function useSmartTTS() {
       rateRef.current = clamped;
       setState(s => ({ ...s, rate: clamped }));
       persistSettings({ rate: clamped });
+
+      // Live playbackRate adjustment for Gemini audio (0 latency, 0 extra API calls!)
+      if (activeModeRef.current === 'gemini' && audioElRef.current) {
+        audioElRef.current.playbackRate = clamped;
+        return;
+      }
+
       if (isPlayingRef.current && !isPausedRef.current) {
         const resumePos = snapToWordStart(fullTextRef.current, currentGlobalIndexRef.current);
         play(fullTextRef.current, resumePos, onCompleteRef.current);
@@ -660,7 +952,7 @@ export function useSmartTTS() {
       pitchRef.current = clamped;
       setState(s => ({ ...s, pitch: clamped }));
       persistSettings({ pitch: clamped });
-      if (isPlayingRef.current && !isPausedRef.current) {
+      if (activeModeRef.current === 'browser' && isPlayingRef.current && !isPausedRef.current) {
         const resumePos = snapToWordStart(fullTextRef.current, currentGlobalIndexRef.current);
         play(fullTextRef.current, resumePos, onCompleteRef.current);
       }
@@ -673,6 +965,20 @@ export function useSmartTTS() {
       voiceURIRef.current = v;
       setState(s => ({ ...s, voiceURI: v }));
       persistSettings({ voiceURI: v });
+      if (activeModeRef.current === 'browser' && isPlayingRef.current && !isPausedRef.current) {
+        const resumePos = snapToWordStart(fullTextRef.current, currentGlobalIndexRef.current);
+        play(fullTextRef.current, resumePos, onCompleteRef.current);
+      }
+    },
+    [play, persistSettings]
+  );
+
+  const setEngine = useCallback(
+    (engine: TTSEngine) => {
+      engineRef.current = engine;
+      setState(s => ({ ...s, engine, lastError: null }));
+      persistSettings({ engine });
+
       if (isPlayingRef.current && !isPausedRef.current) {
         const resumePos = snapToWordStart(fullTextRef.current, currentGlobalIndexRef.current);
         play(fullTextRef.current, resumePos, onCompleteRef.current);
@@ -680,6 +986,26 @@ export function useSmartTTS() {
     },
     [play, persistSettings]
   );
+
+  const updateGeminiConfig = useCallback(
+    (updates: Partial<GeminiTTSConfig>) => {
+      setState(s => {
+        const next = { ...s.geminiConfig, ...updates };
+        geminiConfigRef.current = next;
+        saveGeminiTTSConfig(next);
+        return { ...s, geminiConfig: next, lastError: null };
+      });
+      // Clear cached blobs if voice/model/style changed while keeping API key edits smooth
+      if (updates.voiceName || updates.model || updates.stylePresetId || updates.customStyle !== undefined) {
+        clearGeminiAudioCache();
+      }
+    },
+    []
+  );
+
+  const clearError = useCallback(() => {
+    setState(s => ({ ...s, lastError: null }));
+  }, []);
 
   return {
     play,
@@ -693,6 +1019,9 @@ export function useSmartTTS() {
     setRate,
     setPitch,
     setVoice,
+    setEngine,
+    updateGeminiConfig,
+    clearError,
     getVoices: () => voices,
     state,
     currentGlobalIndex,

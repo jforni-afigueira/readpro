@@ -1068,15 +1068,25 @@ const App: React.FC = () => {
         {announcement || historyToast}
       </div>
 
-      {/* Toast Notification when Bookmark changes or Session restores */}
-      {(announcement || historyToast) && (
+      {/* Toast Notification when Bookmark changes, Session restores, or TTS fallback triggers */}
+      {(announcement || historyToast || tts.state.lastError) && (
         <div 
           role="status" 
           aria-live="polite"
-          className="fixed top-6 right-6 z-[80] bg-slate-900 text-white px-4 py-2.5 rounded-2xl shadow-xl border border-slate-700/50 text-xs font-medium flex items-center gap-2 animate-in fade-in slide-in-from-top-4 duration-200"
+          className="fixed top-6 right-6 z-[80] bg-slate-900 text-white px-4 py-2.5 rounded-2xl shadow-xl border border-slate-700/50 text-xs font-medium flex items-center gap-2 max-w-sm animate-in fade-in slide-in-from-top-4 duration-200"
         >
-          <CheckCircle2 size={16} className="text-emerald-400 shrink-0" />
-          <span>{announcement || historyToast}</span>
+          <CheckCircle2 size={16} className={tts.state.lastError && !announcement && !historyToast ? "text-amber-400 shrink-0" : "text-emerald-400 shrink-0"} />
+          <span className="flex-1">{announcement || historyToast || tts.state.lastError}</span>
+          {tts.state.lastError && !announcement && !historyToast && (
+            <button
+              type="button"
+              onClick={tts.clearError}
+              className="p-0.5 rounded-full hover:bg-white/15 transition shrink-0"
+              aria-label="Fechar aviso"
+            >
+              <X size={13} />
+            </button>
+          )}
         </div>
       )}
 

@@ -285,6 +285,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
               <PlaybackControls
                 isPlaying={tts.state.isPlaying}
                 isPaused={tts.state.isPaused}
+                isLoadingAudio={tts.state.isLoadingAudio}
                 theme={theme}
                 onPlayPause={onTogglePlay}
                 onStop={tts.stop}

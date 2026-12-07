@@ -1,10 +1,11 @@
 import React from 'react';
-import { Play, Pause, Square, SkipBack, SkipForward } from 'lucide-react';
+import { Play, Pause, Square, SkipBack, SkipForward, Loader2 } from 'lucide-react';
 import { ThemeMode } from '../types';
 
 interface PlaybackControlsProps {
   isPlaying: boolean;
   isPaused: boolean;
+  isLoadingAudio?: boolean;
   theme: ThemeMode;
   onPlayPause: () => void;
   onStop: () => void;
@@ -17,6 +18,7 @@ interface PlaybackControlsProps {
 export const PlaybackControls: React.FC<PlaybackControlsProps> = ({
   isPlaying,
   isPaused,
+  isLoadingAudio = false,
   theme,
   onPlayPause,
   onStop,
@@ -68,7 +70,9 @@ export const PlaybackControls: React.FC<PlaybackControlsProps> = ({
         title={isPlayingActive ? "Pausar leitura (Espaço ou Alt+K)" : "Iniciar / Retomar leitura (Espaço ou Alt+K)"}
         aria-label={isPlayingActive ? "Pausar leitura de voz" : "Iniciar leitura de voz"}
       >
-        {isPlayingActive ? (
+        {isLoadingAudio ? (
+          <Loader2 size={18} className="animate-spin" />
+        ) : isPlayingActive ? (
           <Pause size={18} className="fill-current" />
         ) : (
           <Play size={18} className="fill-current ml-0.5" />

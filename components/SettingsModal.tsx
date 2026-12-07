@@ -3,10 +3,17 @@ import {
   X, Sliders, Volume2, Tv, Command, Sun, Coffee, Moon,
   ZoomIn, ZoomOut, Monitor, RotateCcw, Eraser, Maximize, Minimize,
   BookMarked, Clock, Upload, Mic, Play, Square, Check, Sparkles,
-  User, UserCheck, Music, Timer, ChevronDown, EyeOff, Type, Palette, LogOut
+  User, UserCheck, Music, Timer, ChevronDown, EyeOff, Type, Palette, LogOut,
+  KeyRound, Eye, Loader2, ExternalLink, AlertCircle, Cpu
 } from 'lucide-react';
 import { SmartTTSHook, ReadingTheme, TVModeConfig, DocFormat } from '../types';
 import { SleepTimerState } from '../hooks/useSleepTimer';
+import {
+  GEMINI_TTS_MODELS,
+  GEMINI_TTS_VOICES,
+  GEMINI_TTS_STYLES,
+  synthesizeWithGeminiTTS,
+} from '../utils/geminiTTS';
 
 export type SettingsTab = 'visual' | 'voice' | 'tv' | 'commands';
 
@@ -92,8 +99,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [voiceFilter, setVoiceFilter] = useState<VoiceFilter>('all-pt');
+  const [geminiVoiceFilter, setGeminiVoiceFilter] = useState<'all' | 'female' | 'male'>('all');
+  const [showApiKey, setShowApiKey] = useState(false);
   const [isPlayingSample, setIsPlayingSample] = useState(false);
+  const [isLoadingSample, setIsLoadingSample] = useState(false);
+  const [sampleError, setSampleError] = useState<string | null>(null);
   const sampleUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
+  const sampleAudioRef = useRef<HTMLAudioElement | null>(null);
 
   // Debounced sliders for smooth voice adjustments
   const [draftPitch, setDraftPitch] = useState(tts.state.pitch);
@@ -122,13 +134,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     };
   }, []);
 
-  // Stop sample speech on close ONLY if sample was playing
+  // Stop sample speech/audio on close ONLY if sample was playing
   useEffect(() => {
     if (!isOpen && isPlayingSample) {
       if (window.speechSynthesis.speaking) {
         window.speechSynthesis.cancel();
       }
+      if (sampleAudioRef.current) {
+        sampleAudioRef.current.pause();
+      }
       setIsPlayingSample(false);
+      setIsLoadingSample(false);
     }
   }, [isOpen, isPlayingSample]);
 
@@ -195,10 +211,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     });
   }, [categorizedVoices, voiceFilter]);
 
-  const handlePlaySample = () => {
-    if (isPlayingSample) {
+  const handlePlaySample = async () => {
+    setSampleError(null);
+
+    if (isPlayingSample || isLoadingSample) {
       window.speechSynthesis.cancel();
+      if (sampleAudioRef.current) {
+        sampleAudioRef.current.pause();
+        sampleAudioRef.current.currentTime = 0;
+      }
       setIsPlayingSample(false);
+      setIsLoadingSample(false);
       return;
     }
 
@@ -208,10 +231,39 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       window.speechSynthesis.cancel();
     }
 
+    const samplePhrase =
+      'Olá! Esta é uma demonstração da voz configurada para a leitura dos seus livros no ReadPro.';
+
+    if (tts.state.engine === 'gemini') {
+      if (!tts.state.geminiConfig.apiKey.trim()) {
+        setSampleError('Cole sua chave da Gemini API acima para testar a voz Gemini 3.8.');
+        return;
+      }
+      try {
+        setIsLoadingSample(true);
+        const audioUrl = await synthesizeWithGeminiTTS(samplePhrase, tts.state.geminiConfig);
+        const audio = sampleAudioRef.current || new Audio();
+        sampleAudioRef.current = audio;
+        audio.src = audioUrl;
+        audio.playbackRate = tts.state.rate;
+        audio.onended = () => setIsPlayingSample(false);
+        audio.onerror = () => {
+          setIsPlayingSample(false);
+          setSampleError('Falha ao reproduzir o áudio retornado.');
+        };
+        setIsLoadingSample(false);
+        setIsPlayingSample(true);
+        await audio.play();
+      } catch (err: any) {
+        setIsLoadingSample(false);
+        setIsPlayingSample(false);
+        setSampleError(err?.message || 'Erro ao chamar a API Gemini TTS.');
+      }
+      return;
+    }
+
     const voice = voices.find(v => v.voiceURI === tts.state.voiceURI);
-    const u = new SpeechSynthesisUtterance(
-      'Olá! Esta é uma demonstração da voz configurada para a leitura dos seus livros.'
-    );
+    const u = new SpeechSynthesisUtterance(samplePhrase);
     u.rate = tts.state.rate;
     u.pitch = tts.state.pitch;
     u.volume = 1.0;
@@ -225,6 +277,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setIsPlayingSample(true);
     window.speechSynthesis.speak(u);
   };
+
+  const visibleGeminiVoices = useMemo(() => {
+    if (geminiVoiceFilter === 'all') return GEMINI_TTS_VOICES;
+    return GEMINI_TTS_VOICES.filter((v) => v.gender === geminiVoiceFilter);
+  }, [geminiVoiceFilter]);
 
   if (!isOpen) return null;
 
@@ -605,6 +662,194 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {/* ================= TAB 2: VOZ & ÁUDIO ================= */}
           {activeTab === 'voice' && (
             <>
+              {/* Hybrid Voice Engine Selector */}
+              <div className={`rounded-2xl p-4 border space-y-3 ${sectionCard}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className={`text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 ${mutedText}`}>
+                    <Cpu size={14} className="text-amber-500" />
+                    Motor de Síntese de Voz
+                  </span>
+                  {tts.state.engine === 'gemini' && (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-500 border border-amber-500/30">
+                      {tts.state.geminiConfig.model}
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => tts.setEngine('browser')}
+                    className={`p-3 rounded-xl border text-left transition active:scale-[0.99] ${
+                      tts.state.engine === 'browser' ? accentActive : pillBtn
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold">Voz Nativa do Navegador</span>
+                      {tts.state.engine === 'browser' && <Check size={14} strokeWidth={3} />}
+                    </div>
+                    <p className="text-[11px] opacity-80 mt-0.5">
+                      Gratuita, instantânea e 100% offline.
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => tts.setEngine('gemini')}
+                    className={`p-3 rounded-xl border text-left transition active:scale-[0.99] ${
+                      tts.state.engine === 'gemini' ? accentActive : pillBtn
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold flex items-center gap-1.5">
+                        <Sparkles size={13} />
+                        Gemini 3.8 TTS (IA)
+                      </span>
+                      {tts.state.engine === 'gemini' && <Check size={14} strokeWidth={3} />}
+                    </div>
+                    <p className="text-[11px] opacity-80 mt-0.5">
+                      Qualidade de audiolivro com fallback automático offline.
+                    </p>
+                  </button>
+                </div>
+
+                {/* Gemini API Key, Model & Style Config */}
+                {tts.state.engine === 'gemini' && (
+                  <div className="pt-3 border-t border-black/10 dark:border-white/10 space-y-3">
+                    {/* API Key Input */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label htmlFor="gemini-api-key" className={`text-xs font-bold flex items-center gap-1.5 ${headingText}`}>
+                          <KeyRound size={13} className="text-amber-500" />
+                          Chave da Gemini API
+                        </label>
+                        <a
+                          href="https://aistudio.google.com/apikey"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[11px] font-semibold text-amber-500 hover:underline flex items-center gap-1"
+                        >
+                          Obter no AI Studio
+                          <ExternalLink size={11} />
+                        </a>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <div className="relative flex-1">
+                          <input
+                            id="gemini-api-key"
+                            type={showApiKey ? 'text' : 'password'}
+                            value={tts.state.geminiConfig.apiKey}
+                            onChange={(e) => tts.updateGeminiConfig({ apiKey: e.target.value })}
+                            placeholder="AIzaSy..."
+                            autoComplete="off"
+                            className={`w-full pl-3 pr-9 py-2 rounded-xl text-xs font-mono border outline-none focus:ring-2 focus:ring-amber-500 ${
+                              isDark
+                                ? 'bg-[#0b0d12] border-white/12 text-[#e8e6df] placeholder:text-stone-600'
+                                : isSepia
+                                ? 'bg-[#fbf5e7] border-[#d6c29d] text-[#2e2115]'
+                                : 'bg-stone-50 border-stone-300 text-stone-900'
+                            }`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowApiKey((v) => !v)}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 opacity-60 hover:opacity-100"
+                            aria-label={showApiKey ? 'Ocultar chave' : 'Mostrar chave'}
+                          >
+                            {showApiKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                          </button>
+                        </div>
+                        {tts.state.geminiConfig.apiKey && (
+                          <button
+                            type="button"
+                            onClick={() => tts.updateGeminiConfig({ apiKey: '' })}
+                            className={`px-2.5 py-2 rounded-xl text-xs border transition ${pillBtn}`}
+                            title="Remover chave deste navegador"
+                          >
+                            Limpar
+                          </button>
+                        )}
+                      </div>
+                      <p className={`text-[11px] ${mutedText}`}>
+                        Salva apenas no armazenamento local deste dispositivo (nunca enviada ao GitHub).
+                      </p>
+                    </div>
+
+                    {/* Model Selection */}
+                    <div className="space-y-1.5">
+                      <span className={`block text-xs font-bold ${headingText}`}>Modelo Gemini TTS</span>
+                      <div className="grid grid-cols-1 gap-1.5">
+                        {GEMINI_TTS_MODELS.map((m) => {
+                          const selected = tts.state.geminiConfig.model === m.id;
+                          return (
+                            <button
+                              key={m.id}
+                              type="button"
+                              onClick={() => tts.updateGeminiConfig({ model: m.id })}
+                              className={`p-2.5 rounded-xl border text-left flex items-center justify-between gap-2 transition ${
+                                selected ? accentActive : pillBtn
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="text-xs font-bold">{m.name}</span>
+                                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-black/15">
+                                    {m.badge}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] opacity-80 mt-0.5">{m.description}</p>
+                              </div>
+                              {selected && <Check size={15} strokeWidth={3} className="shrink-0" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Style / Direction Presets */}
+                    <div className="space-y-1.5">
+                      <span className={`block text-xs font-bold ${headingText}`}>Estilo da Narração</span>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {GEMINI_TTS_STYLES.map((st) => (
+                          <button
+                            key={st.id}
+                            type="button"
+                            onClick={() => tts.updateGeminiConfig({ stylePresetId: st.id, customStyle: '' })}
+                            className={`py-1.5 px-2.5 rounded-lg text-xs border transition ${
+                              tts.state.geminiConfig.stylePresetId === st.id && !tts.state.geminiConfig.customStyle
+                                ? accentActive
+                                : pillBtn
+                            }`}
+                          >
+                            {st.label}
+                          </button>
+                        ))}
+                      </div>
+                      <input
+                        type="text"
+                        value={tts.state.geminiConfig.customStyle}
+                        onChange={(e) => tts.updateGeminiConfig({ customStyle: e.target.value })}
+                        placeholder="Opcional: direção personalizada (ex.: leia com suspense suave)..."
+                        className={`w-full px-3 py-1.5 rounded-xl text-xs border outline-none focus:ring-2 focus:ring-amber-500 ${
+                          isDark
+                            ? 'bg-[#0b0d12] border-white/12 text-[#e8e6df] placeholder:text-stone-600'
+                            : isSepia
+                            ? 'bg-[#fbf5e7] border-[#d6c29d] text-[#2e2115]'
+                            : 'bg-stone-50 border-stone-300 text-stone-900'
+                        }`}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {tts.state.lastError && (
+                  <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-400 text-xs flex items-start gap-2">
+                    <AlertCircle size={14} className="mt-0.5 shrink-0" />
+                    <span className="flex-1">{tts.state.lastError}</span>
+                  </div>
+                )}
+              </div>
+
               {/* Speed */}
               <div className={`rounded-2xl p-4 border space-y-3 ${sectionCard}`}>
                 <div className="flex items-center justify-between">
@@ -673,7 +918,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
 
-              {/* Pitch */}
+              {/* Pitch (Browser Native Engine Only) */}
+              {tts.state.engine === 'browser' && (
               <div className={`rounded-2xl p-4 border space-y-2.5 ${sectionCard}`}>
                 <div className="flex items-center justify-between">
                   <span className={`text-xs sm:text-sm font-bold flex items-center gap-2 ${headingText}`}>
@@ -722,6 +968,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   ))}
                 </div>
               </div>
+              )}
 
               {/* Sleep Timer */}
               <div className={`rounded-2xl p-4 border space-y-2.5 ${sectionCard}`}>
@@ -761,7 +1008,94 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
 
-              {/* Voice Selection */}
+              {/* Voice Selection (Gemini Studio Voices OR Browser Native Voices) */}
+              {tts.state.engine === 'gemini' ? (
+                <div className={`rounded-2xl p-4 border space-y-3 ${sectionCard}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className={`text-xs sm:text-sm font-bold flex items-center gap-2 ${headingText}`}>
+                      <Sparkles size={15} className="text-amber-500" />
+                      Vozes Gemini 3.8 ({visibleGeminiVoices.length})
+                    </span>
+                    <div className="flex items-center gap-1">
+                      {([
+                        { id: 'all', label: 'Todas' },
+                        { id: 'female', label: 'Fem' },
+                        { id: 'male', label: 'Masc' },
+                      ] as Array<{ id: 'all' | 'female' | 'male'; label: string }>).map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => setGeminiVoiceFilter(f.id)}
+                          className={`px-2 py-1 rounded-lg text-[11px] border transition ${
+                            geminiVoiceFilter === f.id ? accentActive : pillBtn
+                          }`}
+                        >
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-52 overflow-y-auto pr-1">
+                    {visibleGeminiVoices.map((v) => {
+                      const isSelected = tts.state.geminiConfig.voiceName === v.id;
+                      return (
+                        <button
+                          key={v.id}
+                          type="button"
+                          onClick={() => tts.updateGeminiConfig({ voiceName: v.id })}
+                          className={`p-2.5 rounded-xl border text-left flex items-center justify-between gap-2 transition ${
+                            isSelected ? accentActive : pillBtn
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="shrink-0 opacity-80">
+                              {v.gender === 'female' ? <User size={14} /> : <UserCheck size={14} />}
+                            </span>
+                            <div className="min-w-0">
+                              <span className="text-xs font-bold block truncate">{v.label}</span>
+                              <span className="text-[10px] opacity-75 block truncate">{v.description}</span>
+                            </div>
+                          </div>
+                          {isSelected && <Check size={14} strokeWidth={3} className="shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {sampleError && (
+                    <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-400 text-xs flex items-start gap-2">
+                      <AlertCircle size={14} className="mt-0.5 shrink-0" />
+                      <span>{sampleError}</span>
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between pt-2 border-t border-black/10 dark:border-white/10">
+                    <span className={`text-[11px] ${mutedText}`}>
+                      Velocidade aplicada ao vivo sem custo extra
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handlePlaySample}
+                      disabled={isLoadingSample}
+                      className={`px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition disabled:opacity-60 ${
+                        isPlayingSample ? 'bg-amber-600 text-white border-amber-500' : accentActive
+                      }`}
+                    >
+                      {isLoadingSample ? (
+                        <Loader2 size={12} className="animate-spin" />
+                      ) : isPlayingSample ? (
+                        <Square size={12} fill="currentColor" />
+                      ) : (
+                        <Play size={12} fill="currentColor" />
+                      )}
+                      <span>
+                        {isLoadingSample ? 'Gerando...' : isPlayingSample ? 'Parar Teste' : 'Testar Voz Gemini'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
               <div className={`rounded-2xl p-4 border space-y-3 ${sectionCard}`}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className={`text-xs sm:text-sm font-bold flex items-center gap-2 ${headingText}`}>
@@ -848,6 +1182,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </button>
                 </div>
               </div>
+              )}
             </>
           )}
 
