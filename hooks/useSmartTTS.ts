@@ -273,9 +273,11 @@ export function useSmartTTS() {
     if (!audioElRef.current) {
       const el = new Audio();
       el.preload = 'auto';
+      el.loop = false;
       audioElRef.current = el;
     }
     const el = audioElRef.current;
+    el.loop = false;
     if (unlockNow && !audioUnlockedRef.current) {
       try {
         el.src = SILENT_WAV_DATA_URI;
@@ -283,7 +285,10 @@ export function useSmartTTS() {
         const p = el.play();
         if (p && typeof p.then === 'function') {
           p.then(() => {
-            el.pause();
+            // Only pause the silent unlock clip; never pause if real audio already replaced el.src
+            if (el.src === SILENT_WAV_DATA_URI) {
+              el.pause();
+            }
             el.volume = volumeRef.current ?? 1.0;
             audioUnlockedRef.current = true;
           }).catch(() => {});
@@ -668,17 +673,18 @@ export function useSmartTTS() {
           controller.signal
         );
 
-        if (sessionId !== playbackIdRef.current) return;
+        if (sessionId !== playbackIdRef.current || isPausedRef.current) return;
 
         // Immediately prefetch the next chunk in the background so transitions are seamless
         const nextChunk = chunks[chunkIndex + 1];
         if (nextChunk && nextChunk.text.trim()) {
-          synthesizeWithGeminiTTS(nextChunk.text, geminiConfigRef.current, controller.signal).catch(
-            () => {}
-          );
+          synthesizeWithGeminiTTS(nextChunk.text, geminiConfigRef.current).catch(() => {});
         }
 
         const audio = ensureAudioElement(false);
+        audio.onended = null;
+        audio.onerror = null;
+        audio.loop = false;
         audio.src = audioUrl;
         audio.playbackRate = rateRef.current;
         audio.volume = volumeRef.current ?? 1.0;
@@ -731,6 +737,9 @@ export function useSmartTTS() {
 
         setState(s => ({ ...s, isLoadingAudio: false, lastError: null }));
         await audio.play();
+        if (sessionId !== playbackIdRef.current || isPausedRef.current) {
+          audio.pause();
+        }
       } catch (err: any) {
         if (sessionId !== playbackIdRef.current || err?.name === 'AbortError') return;
 
@@ -821,8 +830,15 @@ export function useSmartTTS() {
   const pause = useCallback(() => {
     if (!isPlayingRef.current && !isPausedRef.current) return;
 
-    // Native instant pause for Gemini HTML5 Audio (0 API re-calls on resume!)
-    if (activeModeRef.current === 'gemini' && audioElRef.current && !audioElRef.current.ended) {
+    // Native instant pause for Gemini HTML5 Audio only when real audio is actively playing
+    if (
+      activeModeRef.current === 'gemini' &&
+      audioElRef.current &&
+      audioElRef.current.src &&
+      audioElRef.current.src !== SILENT_WAV_DATA_URI &&
+      !audioElRef.current.paused &&
+      !audioElRef.current.ended
+    ) {
       audioElRef.current.pause();
       isPlayingRef.current = false;
       isPausedRef.current = true;
@@ -830,7 +846,7 @@ export function useSmartTTS() {
       return;
     }
 
-    // Universal cancel-and-remember pause for native Browser SpeechSynthesis
+    // Universal cancel-and-remember pause (also aborts in-flight Gemini fetch if paused while loading)
     playbackIdRef.current++;
     cancelAllEngines();
     isPlayingRef.current = false;
@@ -844,6 +860,7 @@ export function useSmartTTS() {
       activeModeRef.current === 'gemini' &&
       audioElRef.current &&
       audioElRef.current.src &&
+      audioElRef.current.src !== SILENT_WAV_DATA_URI &&
       audioElRef.current.paused &&
       !audioElRef.current.ended
     ) {

@@ -106,12 +106,46 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [sampleError, setSampleError] = useState<string | null>(null);
   const sampleUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   const sampleAudioRef = useRef<HTMLAudioElement | null>(null);
+  const sampleAbortRef = useRef<AbortController | null>(null);
+  const isOpenRef = useRef<boolean>(isOpen);
+  isOpenRef.current = isOpen;
+  const bookPlayingRef = useRef<boolean>(tts.state.isPlaying);
+  bookPlayingRef.current = tts.state.isPlaying;
 
   // Debounced sliders for smooth voice adjustments
   const [draftPitch, setDraftPitch] = useState(tts.state.pitch);
   const [draftRate, setDraftRate] = useState(tts.state.rate);
   const pitchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rateDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const stopSamplePlayback = React.useCallback(() => {
+    if (sampleAbortRef.current) {
+      sampleAbortRef.current.abort();
+      sampleAbortRef.current = null;
+    }
+    if (sampleAudioRef.current) {
+      sampleAudioRef.current.onended = null;
+      sampleAudioRef.current.onerror = null;
+      sampleAudioRef.current.pause();
+      try {
+        sampleAudioRef.current.currentTime = 0;
+        sampleAudioRef.current.removeAttribute('src');
+        sampleAudioRef.current.load();
+      } catch {}
+    }
+    if (sampleUtteranceRef.current) {
+      sampleUtteranceRef.current.onend = null;
+      sampleUtteranceRef.current.onerror = null;
+      sampleUtteranceRef.current = null;
+      try {
+        if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+          window.speechSynthesis.cancel();
+        }
+      } catch {}
+    }
+    setIsPlayingSample(false);
+    setIsLoadingSample(false);
+  }, []);
 
   useEffect(() => {
     if (isOpen) {
@@ -131,22 +165,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     return () => {
       if (pitchDebounceRef.current) clearTimeout(pitchDebounceRef.current);
       if (rateDebounceRef.current) clearTimeout(rateDebounceRef.current);
+      stopSamplePlayback();
     };
-  }, []);
+  }, [stopSamplePlayback]);
 
-  // Stop sample speech/audio on close ONLY if sample was playing
+  // Immediately stop/abort any voice sample if modal closes OR if book reading starts
   useEffect(() => {
-    if (!isOpen && isPlayingSample) {
-      if (window.speechSynthesis.speaking) {
-        window.speechSynthesis.cancel();
-      }
-      if (sampleAudioRef.current) {
-        sampleAudioRef.current.pause();
-      }
-      setIsPlayingSample(false);
-      setIsLoadingSample(false);
+    if (!isOpen || tts.state.isPlaying) {
+      stopSamplePlayback();
     }
-  }, [isOpen, isPlayingSample]);
+  }, [isOpen, tts.state.isPlaying, stopSamplePlayback]);
+
+  // Stop active sample if user switches TTS engine/voice/model inside settings
+  useEffect(() => {
+    if (isPlayingSample || isLoadingSample) {
+      stopSamplePlayback();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tts.state.engine, tts.state.geminiConfig.model, tts.state.geminiConfig.voiceName]);
 
   const handlePitchSliderChange = (val: number) => {
     setDraftPitch(val);
@@ -211,19 +247,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     });
   }, [categorizedVoices, voiceFilter]);
 
-  const handlePlaySample = async () => {
+  const handlePlaySample = async (e?: React.MouseEvent<HTMLButtonElement>) => {
+    // Blur button so pressing Space later cannot accidentally re-trigger the voice test
+    e?.currentTarget?.blur();
     setSampleError(null);
 
     if (isPlayingSample || isLoadingSample) {
-      window.speechSynthesis.cancel();
-      if (sampleAudioRef.current) {
-        sampleAudioRef.current.pause();
-        sampleAudioRef.current.currentTime = 0;
-      }
-      setIsPlayingSample(false);
-      setIsLoadingSample(false);
+      stopSamplePlayback();
       return;
     }
+
+    stopSamplePlayback();
 
     if (tts.state.isPlaying) {
       tts.pause();
@@ -239,14 +273,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         setSampleError('Cole sua chave da Gemini API acima para testar a voz Gemini 3.8.');
         return;
       }
+      const controller = new AbortController();
+      sampleAbortRef.current = controller;
       try {
         setIsLoadingSample(true);
-        const audioUrl = await synthesizeWithGeminiTTS(samplePhrase, tts.state.geminiConfig);
+        const audioUrl = await synthesizeWithGeminiTTS(
+          samplePhrase,
+          tts.state.geminiConfig,
+          controller.signal
+        );
+        // Never start sample audio if user closed Settings, aborted, or started book playback
+        if (controller.signal.aborted || !isOpenRef.current || bookPlayingRef.current) {
+          setIsLoadingSample(false);
+          setIsPlayingSample(false);
+          return;
+        }
         const audio = sampleAudioRef.current || new Audio();
         sampleAudioRef.current = audio;
+        audio.loop = false;
+        audio.onended = null;
+        audio.onerror = null;
         audio.src = audioUrl;
         audio.playbackRate = tts.state.rate;
-        audio.onended = () => setIsPlayingSample(false);
+        audio.onended = () => {
+          setIsPlayingSample(false);
+        };
         audio.onerror = () => {
           setIsPlayingSample(false);
           setSampleError('Falha ao reproduzir o áudio retornado.');
@@ -257,7 +308,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       } catch (err: any) {
         setIsLoadingSample(false);
         setIsPlayingSample(false);
-        setSampleError(err?.message || 'Erro ao chamar a API Gemini TTS.');
+        if (err?.name !== 'AbortError') {
+          setSampleError(err?.message || 'Erro ao chamar a API Gemini TTS.');
+        }
+      } finally {
+        if (sampleAbortRef.current === controller) {
+          sampleAbortRef.current = null;
+        }
       }
       return;
     }
@@ -270,8 +327,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     u.lang = voice?.lang || 'pt-BR';
     if (voice) u.voice = voice;
 
-    u.onend = () => setIsPlayingSample(false);
-    u.onerror = () => setIsPlayingSample(false);
+    u.onend = () => {
+      if (sampleUtteranceRef.current === u) sampleUtteranceRef.current = null;
+      setIsPlayingSample(false);
+    };
+    u.onerror = () => {
+      if (sampleUtteranceRef.current === u) sampleUtteranceRef.current = null;
+      setIsPlayingSample(false);
+    };
 
     sampleUtteranceRef.current = u;
     setIsPlayingSample(true);

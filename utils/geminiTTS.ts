@@ -81,20 +81,17 @@ export const GEMINI_TTS_STYLES: GeminiTTSStylePreset[] = [
   {
     id: 'audiobook',
     label: 'Audiolivro (Natural)',
-    instruction:
-      'Leia o trecho a seguir em português do Brasil como um narrador de audiolivro calmo, natural e envolvente, sem adicionar comentários extras:',
+    instruction: 'Narrador de audiolivro em português do Brasil, calmo, natural e envolvente',
   },
   {
     id: 'study',
     label: 'Estudo (Didático)',
-    instruction:
-      'Leia o trecho a seguir em português do Brasil com dicção clara, articulada e didática, respeitando pausas naturais:',
+    instruction: 'Dicção clara, articulada e didática em português do Brasil, ritmo equilibrado',
   },
   {
     id: 'dramatic',
     label: 'Literário (Expressivo)',
-    instruction:
-      'Leia o trecho a seguir em português do Brasil com entonação literária expressiva e interpretação envolvente:',
+    instruction: 'Entonação literária expressiva, calorosa e envolvente em português do Brasil',
   },
   {
     id: 'raw',
@@ -122,10 +119,14 @@ export function saveGeminiTTSConfig(cfg: GeminiTTSConfig): void {
 // In-memory LRU audio cache so replaying/rewinding paragraphs costs 0 extra API calls
 const MAX_CACHE_ENTRIES = 45;
 const audioBlobCache = new Map<string, string>();
+// Deduplicate concurrent fetches (e.g. background prefetch + immediate playback of same chunk)
+const inFlightRequests = new Map<string, Promise<string>>();
+// Track per-model REST support for speechMetadata ('sibling' | 'inline' | 'none')
+const modelStyleMode = new Map<string, 'sibling' | 'inline' | 'none'>();
 
 function getCacheKey(text: string, cfg: GeminiTTSConfig): string {
   const style = resolveStyleInstruction(cfg);
-  return `${cfg.model}|${cfg.voiceName}|${style}|${text}`;
+  return `v2|${cfg.model}|${cfg.voiceName}|${style}|${text}`;
 }
 
 function setCacheEntry(key: string, objectUrl: string) {
@@ -153,6 +154,7 @@ export function clearGeminiAudioCache(): void {
     } catch {}
   });
   audioBlobCache.clear();
+  inFlightRequests.clear();
 }
 
 export function resolveStyleInstruction(cfg: GeminiTTSConfig): string {
@@ -218,41 +220,41 @@ function parseSampleRate(mimeType: string): number {
   return 24000;
 }
 
-/**
- * Calls the Gemini REST API generateContent endpoint with AUDIO response modality,
- * converts PCM output to WAV if needed, caches the resulting Blob URL, and returns it.
- */
-export async function synthesizeWithGeminiTTS(
-  text: string,
+function createAbortError(): Error {
+  try {
+    return new DOMException('The operation was aborted.', 'AbortError');
+  } catch {
+    const err = new Error('The operation was aborted.');
+    err.name = 'AbortError';
+    return err;
+  }
+}
+
+function buildGeminiPayload(
+  cleanedText: string,
   cfg: GeminiTTSConfig,
-  signal?: AbortSignal
-): Promise<string> {
-  const cleaned = text.trim();
-  if (!cleaned) {
-    throw new Error('Texto vazio para síntese.');
+  styleInstruction: string,
+  styleMode: 'sibling' | 'inline' | 'none'
+) {
+  let parts: Array<Record<string, any>>;
+  if (styleInstruction && styleMode === 'sibling') {
+    parts = [
+      { text: cleanedText },
+      { speechMetadata: { style: styleInstruction } },
+    ];
+  } else if (styleInstruction && styleMode === 'inline') {
+    parts = [
+      { text: cleanedText, speechMetadata: { style: styleInstruction } },
+    ];
+  } else {
+    parts = [{ text: cleanedText }];
   }
-  if (!cfg.apiKey || !cfg.apiKey.trim()) {
-    throw new Error('Chave da Gemini API não configurada.');
-  }
 
-  const cacheKey = getCacheKey(cleaned, cfg);
-  const cached = audioBlobCache.get(cacheKey);
-  if (cached) {
-    return cached;
-  }
-
-  const styleInstruction = resolveStyleInstruction(cfg);
-  const promptText = styleInstruction ? `${styleInstruction}\n\n${cleaned}` : cleaned;
-
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    cfg.model
-  )}:generateContent`;
-
-  const payload = {
+  return {
     contents: [
       {
         role: 'user',
-        parts: [{ text: promptText }],
+        parts,
       },
     ],
     generationConfig: {
@@ -266,26 +268,77 @@ export async function synthesizeWithGeminiTTS(
       },
     },
   };
+}
 
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': cfg.apiKey.trim(),
-    },
-    body: JSON.stringify(payload),
-    signal,
-  });
+async function fetchGeminiAudioUrl(
+  cleaned: string,
+  cfg: GeminiTTSConfig,
+  cacheKey: string
+): Promise<string> {
+  const styleInstruction = resolveStyleInstruction(cfg);
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+    cfg.model
+  )}:generateContent`;
 
-  if (!response.ok) {
-    let errMsg = `Erro HTTP ${response.status}`;
+  // Only Gemini 3.8 TTS supports structured speechMetadata; never prepend instructions into text!
+  const supportsStructuredStyle = cfg.model.startsWith('gemini-3.8') && Boolean(styleInstruction);
+  const initialMode: 'sibling' | 'inline' | 'none' = supportsStructuredStyle
+    ? modelStyleMode.get(cfg.model) ?? 'sibling'
+    : 'none';
+
+  const modeOrder: Array<'sibling' | 'inline' | 'none'> =
+    initialMode === 'sibling'
+      ? ['sibling', 'inline', 'none']
+      : initialMode === 'inline'
+      ? ['inline', 'none']
+      : ['none'];
+
+  let response: Response | null = null;
+  let lastErrMsg = '';
+
+  for (let i = 0; i < modeOrder.length; i++) {
+    const mode = modeOrder[i];
+    const payload = buildGeminiPayload(cleaned, cfg, styleInstruction, mode);
+
+    response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': cfg.apiKey.trim(),
+      },
+      body: JSON.stringify(payload),
+    });
+
+    if (response.ok) {
+      if (supportsStructuredStyle) {
+        modelStyleMode.set(cfg.model, mode);
+      }
+      break;
+    }
+
+    lastErrMsg = `Erro HTTP ${response.status}`;
     try {
       const errJson = await response.json();
       if (errJson?.error?.message) {
-        errMsg = errJson.error.message;
+        lastErrMsg = errJson.error.message;
       }
     } catch {}
-    throw new Error(errMsg);
+
+    // If HTTP 400 rejected speechMetadata schema, fall back to next style mode automatically
+    const isMetadataSchemaError =
+      response.status === 400 &&
+      mode !== 'none' &&
+      /speechMetadata|speech_metadata|unknown name|invalid json payload|oneof/i.test(lastErrMsg);
+
+    if (isMetadataSchemaError && i < modeOrder.length - 1) {
+      continue;
+    }
+
+    throw new Error(lastErrMsg);
+  }
+
+  if (!response || !response.ok) {
+    throw new Error(lastErrMsg || 'Erro ao chamar a API Gemini TTS.');
   }
 
   const data = await response.json();
@@ -310,4 +363,68 @@ export async function synthesizeWithGeminiTTS(
   const objectUrl = URL.createObjectURL(blob);
   setCacheEntry(cacheKey, objectUrl);
   return objectUrl;
+}
+
+/**
+ * Calls the Gemini REST API generateContent endpoint with AUDIO response modality,
+ * keeps `text` strictly verbatim (never prepending instructions), converts PCM to WAV,
+ * deduplicates concurrent fetches, caches the resulting Blob URL, and returns it.
+ */
+export async function synthesizeWithGeminiTTS(
+  text: string,
+  cfg: GeminiTTSConfig,
+  signal?: AbortSignal
+): Promise<string> {
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
+
+  const cleaned = text.trim();
+  if (!cleaned) {
+    throw new Error('Texto vazio para síntese.');
+  }
+  if (!cfg.apiKey || !cfg.apiKey.trim()) {
+    throw new Error('Chave da Gemini API não configurada.');
+  }
+
+  const cacheKey = getCacheKey(cleaned, cfg);
+  const cached = audioBlobCache.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
+  let sharedPromise = inFlightRequests.get(cacheKey);
+  if (!sharedPromise) {
+    sharedPromise = fetchGeminiAudioUrl(cleaned, cfg, cacheKey).finally(() => {
+      inFlightRequests.delete(cacheKey);
+    });
+    inFlightRequests.set(cacheKey, sharedPromise);
+  }
+
+  if (!signal) {
+    return sharedPromise;
+  }
+
+  return new Promise<string>((resolve, reject) => {
+    const onAbort = () => reject(createAbortError());
+    if (signal.aborted) {
+      reject(createAbortError());
+      return;
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+    sharedPromise!.then(
+      (url) => {
+        signal.removeEventListener('abort', onAbort);
+        if (signal.aborted) {
+          reject(createAbortError());
+        } else {
+          resolve(url);
+        }
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(signal.aborted ? createAbortError() : err);
+      }
+    );
+  });
 }
