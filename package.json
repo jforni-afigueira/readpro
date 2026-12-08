@@ -10,8 +10,10 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@mintplex-labs/piper-tts-web": "^1.0.5",
     "jszip": "^3.10.1",
     "lucide-react": "^0.560.0",
+    "onnxruntime-web": "1.18.0",
     "react": "^19.2.3",
     "react-dom": "^19.2.3"
   },

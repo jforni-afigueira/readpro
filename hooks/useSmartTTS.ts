@@ -1,11 +1,11 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
-import { TTSState, TTSEngine, GeminiTTSConfig } from '../types';
+import { TTSState, TTSEngine, PiperTTSConfig, PiperDownloadProgress } from '../types';
 import {
-  loadGeminiTTSConfig,
-  saveGeminiTTSConfig,
-  synthesizeWithGeminiTTS,
-  clearGeminiAudioCache,
-} from '../utils/geminiTTS';
+  loadPiperTTSConfig,
+  savePiperTTSConfig,
+  synthesizeWithPiperTTS,
+  clearPiperAudioCache,
+} from '../utils/piperTTS';
 
 const TTS_SETTINGS_KEY = 'leitor_pro_tts_settings_v1';
 
@@ -26,7 +26,7 @@ interface TextChunk {
 }
 
 // Split chapter/page text into chunks sized for either native SpeechSynthesis (~200 chars)
-// or Gemini TTS (~520 chars for low latency + smooth prefetching).
+// or Piper Local Neural TTS (~320 chars for fast first-audio latency + smooth prefetching).
 function splitTextIntoChunks(fullText: string, maxChunkLen = 220): TextChunk[] {
   if (!fullText || !fullText.trim()) return [];
 
@@ -54,7 +54,7 @@ function splitTextIntoChunks(fullText: string, maxChunkLen = 220): TextChunk[] {
 
     if (!rawSentence.trim()) continue;
 
-    // For Gemini larger chunks, coalesce adjacent short sentences up to maxChunkLen
+    // For Piper neural chunks, coalesce adjacent short sentences up to maxChunkLen
     if (maxChunkLen > 260 && rawSentence.length <= maxChunkLen) {
       if (accStart === -1) {
         accStart = start;
@@ -178,7 +178,7 @@ export function useSmartTTS() {
           pitch: typeof parsed.pitch === 'number' ? parsed.pitch : 1.0,
           voiceURI: typeof parsed.voiceURI === 'string' ? parsed.voiceURI : null,
           volume: typeof parsed.volume === 'number' ? parsed.volume : 1.0,
-          engine: parsed.engine === 'gemini' ? ('gemini' as TTSEngine) : ('browser' as TTSEngine),
+          engine: parsed.engine === 'piper' ? ('piper' as TTSEngine) : ('browser' as TTSEngine),
         };
       }
     } catch {}
@@ -192,7 +192,7 @@ export function useSmartTTS() {
   };
 
   const initialSettings = getInitialSettings();
-  const initialGeminiConfig = loadGeminiTTSConfig();
+  const initialPiperConfig = loadPiperTTSConfig();
 
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [state, setState] = useState<TTSState>({
@@ -204,7 +204,8 @@ export function useSmartTTS() {
     voiceURI: initialSettings.voiceURI,
     volume: initialSettings.volume,
     engine: initialSettings.engine,
-    geminiConfig: initialGeminiConfig,
+    piperConfig: initialPiperConfig,
+    piperDownloadProgress: null,
     lastError: null,
   });
 
@@ -224,7 +225,7 @@ export function useSmartTTS() {
   const volumeRef = useRef(initialSettings.volume);
   const voiceURIRef = useRef<string | null>(initialSettings.voiceURI);
   const engineRef = useRef<TTSEngine>(initialSettings.engine);
-  const geminiConfigRef = useRef<GeminiTTSConfig>(initialGeminiConfig);
+  const piperConfigRef = useRef<PiperTTSConfig>(initialPiperConfig);
 
   // Monotonically increasing session ID: invalidates stale async callbacks after cancel/stop
   const playbackIdRef = useRef<number>(0);
@@ -236,11 +237,11 @@ export function useSmartTTS() {
   const lastActivityTimeRef = useRef<number>(0);
   const boundaryFiredRecentlyRef = useRef<boolean>(false);
 
-  // Gemini HTML5 Audio element + abort controller + sync timer
+  // Piper HTML5 Audio element + abort controller + sync timer
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const audioUnlockedRef = useRef<boolean>(false);
   const abortControllerRef = useRef<AbortController | null>(null);
-  const geminiProgressTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const neuralProgressTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const activeModeRef = useRef<TTSEngine>('browser');
 
   const updateGlobalIndex = useCallback((idx: number) => {
@@ -254,7 +255,7 @@ export function useSmartTTS() {
     volumeRef.current = state.volume;
     voiceURIRef.current = state.voiceURI;
     engineRef.current = state.engine;
-    geminiConfigRef.current = state.geminiConfig;
+    piperConfigRef.current = state.piperConfig;
     isPlayingRef.current = state.isPlaying;
     isPausedRef.current = state.isPaused;
   }, [state]);
@@ -311,17 +312,21 @@ export function useSmartTTS() {
       const name = (v.name || '').toLowerCase();
       const lang = v.lang || '';
 
-      if (name.includes('daniel')) score += 1000;
-      if (name.includes('luciana')) score += 950;
-      if (name.includes('felipe')) score += 900;
-      if (name.includes('maria')) score += 850;
-      if (name.includes('francisca')) score += 800;
+      // Strongly prioritize high-quality neural / natural voices (e.g. Microsoft Edge Online Natural)
+      if (name.includes('natural')) score += 2500;
+      if (name.includes('neural')) score += 2500;
+      if (name.includes('online')) score += 400;
+      if (name.includes('premium')) score += 300;
+
+      if (name.includes('francisca')) score += 1000;
+      if (name.includes('antonio') || name.includes('antônio')) score += 980;
+      if (name.includes('thalita')) score += 960;
+      if (name.includes('daniel')) score += 900;
+      if (name.includes('luciana')) score += 880;
+      if (name.includes('felipe')) score += 850;
+      if (name.includes('maria')) score += 800;
       if (name.includes('vitória') || name.includes('vitoria')) score += 750;
-      if (name.includes('premium')) score += 50;
-      if (name.includes('natural')) score += 50;
-      if (name.includes('neural')) score += 50;
-      if (name.includes('online')) score += 20;
-      if (lang === 'pt-BR') score += 10;
+      if (lang === 'pt-BR') score += 50;
 
       return score;
     };
@@ -383,9 +388,9 @@ export function useSmartTTS() {
       clearInterval(watchdogTimerRef.current);
       watchdogTimerRef.current = null;
     }
-    if (geminiProgressTimerRef.current) {
-      clearInterval(geminiProgressTimerRef.current);
-      geminiProgressTimerRef.current = null;
+    if (neuralProgressTimerRef.current) {
+      clearInterval(neuralProgressTimerRef.current);
+      neuralProgressTimerRef.current = null;
     }
   }, []);
 
@@ -420,7 +425,13 @@ export function useSmartTTS() {
     isPlayingRef.current = false;
     isPausedRef.current = false;
     updateGlobalIndex(0);
-    setState(s => ({ ...s, isPlaying: false, isPaused: false, isLoadingAudio: false }));
+    setState(s => ({
+      ...s,
+      isPlaying: false,
+      isPaused: false,
+      isLoadingAudio: false,
+      piperDownloadProgress: null,
+    }));
   }, [cancelAllEngines, updateGlobalIndex]);
 
   const setPageContext = useCallback((text: string, onComplete?: () => void) => {
@@ -430,7 +441,7 @@ export function useSmartTTS() {
       onCompleteRef.current = onComplete;
     }
     if (!isPlayingRef.current && !isPausedRef.current) {
-      const maxLen = engineRef.current === 'gemini' ? 540 : 220;
+      const maxLen = engineRef.current === 'piper' ? 320 : 220;
       chunksRef.current = splitTextIntoChunks(text || '', maxLen);
     }
   }, []);
@@ -633,9 +644,9 @@ export function useSmartTTS() {
   );
 
   // =========================================================================
-  // ENGINE B: GEMINI 3.8 FLASH / LITE TTS (HTMLAudio + Prefetch + Auto Fallback)
+  // ENGINE B: PIPER LOCAL NEURAL TTS (100% Free, Unlimited, Offline-Capable)
   // =========================================================================
-  const playGeminiChunk = useCallback(
+  const playPiperChunk = useCallback(
     async (chunkIndex: number, sessionId: number, firstChunkInternalOffset = 0) => {
       if (sessionId !== playbackIdRef.current) return;
       const chunks = chunksRef.current;
@@ -643,7 +654,13 @@ export function useSmartTTS() {
         stopTimers();
         isPlayingRef.current = false;
         isPausedRef.current = false;
-        setState(s => ({ ...s, isPlaying: false, isPaused: false, isLoadingAudio: false }));
+        setState(s => ({
+          ...s,
+          isPlaying: false,
+          isPaused: false,
+          isLoadingAudio: false,
+          piperDownloadProgress: null,
+        }));
         onCompleteRef.current?.();
         return;
       }
@@ -654,7 +671,7 @@ export function useSmartTTS() {
       const baseStart = chunk.start + firstChunkInternalOffset;
 
       if (!textToSpeak.trim()) {
-        playGeminiChunk(chunkIndex + 1, sessionId, 0);
+        playPiperChunk(chunkIndex + 1, sessionId, 0);
         return;
       }
 
@@ -667,19 +684,17 @@ export function useSmartTTS() {
       setState(s => ({ ...s, isPlaying: true, isPaused: false, isLoadingAudio: true }));
 
       try {
-        const audioUrl = await synthesizeWithGeminiTTS(
+        const audioUrl = await synthesizeWithPiperTTS(
           textToSpeak,
-          geminiConfigRef.current,
-          controller.signal
+          piperConfigRef.current,
+          controller.signal,
+          (progress: PiperDownloadProgress) => {
+            if (sessionId !== playbackIdRef.current) return;
+            setState(s => ({ ...s, piperDownloadProgress: progress }));
+          }
         );
 
         if (sessionId !== playbackIdRef.current || isPausedRef.current) return;
-
-        // Immediately prefetch the next chunk in the background so transitions are seamless
-        const nextChunk = chunks[chunkIndex + 1];
-        if (nextChunk && nextChunk.text.trim()) {
-          synthesizeWithGeminiTTS(nextChunk.text, geminiConfigRef.current).catch(() => {});
-        }
 
         const audio = ensureAudioElement(false);
         audio.onended = null;
@@ -690,8 +705,8 @@ export function useSmartTTS() {
         audio.volume = volumeRef.current ?? 1.0;
 
         // Smooth real-time highlight tracking using exact audio progress ratio
-        if (geminiProgressTimerRef.current) clearInterval(geminiProgressTimerRef.current);
-        geminiProgressTimerRef.current = setInterval(() => {
+        if (neuralProgressTimerRef.current) clearInterval(neuralProgressTimerRef.current);
+        neuralProgressTimerRef.current = setInterval(() => {
           if (sessionId !== playbackIdRef.current || !isPlayingRef.current || isPausedRef.current) {
             return;
           }
@@ -705,51 +720,74 @@ export function useSmartTTS() {
 
         audio.onended = () => {
           if (sessionId !== playbackIdRef.current) return;
-          if (geminiProgressTimerRef.current) {
-            clearInterval(geminiProgressTimerRef.current);
-            geminiProgressTimerRef.current = null;
+          if (neuralProgressTimerRef.current) {
+            clearInterval(neuralProgressTimerRef.current);
+            neuralProgressTimerRef.current = null;
           }
           if (chunkIndex >= chunks.length - 1) {
             stopTimers();
             isPlayingRef.current = false;
             isPausedRef.current = false;
-            setState(s => ({ ...s, isPlaying: false, isPaused: false, isLoadingAudio: false }));
+            setState(s => ({
+              ...s,
+              isPlaying: false,
+              isPaused: false,
+              isLoadingAudio: false,
+              piperDownloadProgress: null,
+            }));
             onCompleteRef.current?.();
           } else {
-            playGeminiChunk(chunkIndex + 1, sessionId, 0);
+            playPiperChunk(chunkIndex + 1, sessionId, 0);
           }
         };
 
         audio.onerror = () => {
           if (sessionId !== playbackIdRef.current) return;
-          if (geminiProgressTimerRef.current) {
-            clearInterval(geminiProgressTimerRef.current);
-            geminiProgressTimerRef.current = null;
+          if (neuralProgressTimerRef.current) {
+            clearInterval(neuralProgressTimerRef.current);
+            neuralProgressTimerRef.current = null;
           }
           setState(s => ({
             ...s,
             isLoadingAudio: false,
-            lastError: 'Falha ao reproduzir áudio Gemini. Usando voz nativa do navegador.',
+            piperDownloadProgress: null,
+            lastError: 'Falha ao reproduzir áudio Piper Neural. Usando voz nativa do navegador.',
           }));
           const fallbackSession = ++playbackIdRef.current;
           startBrowserPlayback(fullTextRef.current, baseStart, fallbackSession);
         };
 
-        setState(s => ({ ...s, isLoadingAudio: false, lastError: null }));
+        setState(s => ({
+          ...s,
+          isLoadingAudio: false,
+          piperDownloadProgress: null,
+          lastError: null,
+        }));
         await audio.play();
         if (sessionId !== playbackIdRef.current || isPausedRef.current) {
           audio.pause();
+          return;
+        }
+
+        // Prefetch the next chunk in the background right after current audio starts playing
+        const nextChunk = chunks[chunkIndex + 1];
+        if (nextChunk && nextChunk.text.trim()) {
+          window.setTimeout(() => {
+            if (sessionId !== playbackIdRef.current || isPausedRef.current) return;
+            synthesizeWithPiperTTS(nextChunk.text, piperConfigRef.current).catch(() => {});
+          }, 150);
         }
       } catch (err: any) {
         if (sessionId !== playbackIdRef.current || err?.name === 'AbortError') return;
 
-        const reason = err?.message || 'Erro de conexão com a API Gemini';
-        console.warn('Gemini TTS falhou, ativando fallback para voz nativa:', reason);
+        const reason = err?.message || 'Erro ao inicializar Piper Neural no navegador';
+        console.warn('Piper TTS falhou, ativando fallback para voz nativa:', reason);
 
         setState(s => ({
           ...s,
           isLoadingAudio: false,
-          lastError: `Gemini TTS indisponível (${reason}). Alternado automaticamente para voz nativa.`,
+          piperDownloadProgress: null,
+          lastError: `Piper Neural indisponível (${reason}). Alternado automaticamente para voz nativa.`,
         }));
 
         // Seamless automatic fallback to Browser TTS from the exact same text offset
@@ -777,17 +815,12 @@ export function useSmartTTS() {
         onCompleteRef.current = onComplete;
       }
 
-      const useGemini =
-        engineRef.current === 'gemini' &&
-        Boolean(geminiConfigRef.current.apiKey?.trim()) &&
-        (typeof navigator === 'undefined' || navigator.onLine !== false);
-
-      if (useGemini) {
-        activeModeRef.current = 'gemini';
-        // Unlock audio synchronously within user gesture before async fetch
+      if (engineRef.current === 'piper') {
+        activeModeRef.current = 'piper';
+        // Unlock audio synchronously within user gesture before async WASM synthesis
         ensureAudioElement(true);
 
-        const chunks = splitTextIntoChunks(text, 540);
+        const chunks = splitTextIntoChunks(text, 320);
         chunksRef.current = chunks;
 
         const clampedOffset = Math.max(0, Math.min(startOffset, Math.max(0, text.length - 1)));
@@ -812,27 +845,27 @@ export function useSmartTTS() {
 
         isPlayingRef.current = true;
         isPausedRef.current = false;
-        setState(s => ({ ...s, isPlaying: true, isPaused: false, isLoadingAudio: true, lastError: null }));
-        playGeminiChunk(targetChunkIndex, sessionId, internalOffset);
+        setState(s => ({
+          ...s,
+          isPlaying: true,
+          isPaused: false,
+          isLoadingAudio: true,
+          lastError: null,
+        }));
+        playPiperChunk(targetChunkIndex, sessionId, internalOffset);
       } else {
-        if (engineRef.current === 'gemini' && !geminiConfigRef.current.apiKey?.trim()) {
-          setState(s => ({
-            ...s,
-            lastError: 'Informe sua Gemini API Key em Configurações → Voz & Áudio (usando voz nativa).',
-          }));
-        }
         startBrowserPlayback(text, startOffset, sessionId);
       }
     },
-    [cancelAllEngines, ensureAudioElement, playGeminiChunk, startBrowserPlayback]
+    [cancelAllEngines, ensureAudioElement, playPiperChunk, startBrowserPlayback]
   );
 
   const pause = useCallback(() => {
     if (!isPlayingRef.current && !isPausedRef.current) return;
 
-    // Native instant pause for Gemini HTML5 Audio only when real audio is actively playing
+    // Native instant pause for Piper HTML5 Audio only when real audio is actively playing
     if (
-      activeModeRef.current === 'gemini' &&
+      activeModeRef.current === 'piper' &&
       audioElRef.current &&
       audioElRef.current.src &&
       audioElRef.current.src !== SILENT_WAV_DATA_URI &&
@@ -846,18 +879,24 @@ export function useSmartTTS() {
       return;
     }
 
-    // Universal cancel-and-remember pause (also aborts in-flight Gemini fetch if paused while loading)
+    // Universal cancel-and-remember pause (also aborts in-flight synthesis if paused while loading)
     playbackIdRef.current++;
     cancelAllEngines();
     isPlayingRef.current = false;
     isPausedRef.current = true;
-    setState(s => ({ ...s, isPlaying: false, isPaused: true, isLoadingAudio: false }));
+    setState(s => ({
+      ...s,
+      isPlaying: false,
+      isPaused: true,
+      isLoadingAudio: false,
+      piperDownloadProgress: null,
+    }));
   }, [cancelAllEngines]);
 
   const resume = useCallback(() => {
-    // Instant millisecond-exact resume for paused Gemini audio
+    // Instant millisecond-exact resume for paused Piper audio
     if (
-      activeModeRef.current === 'gemini' &&
+      activeModeRef.current === 'piper' &&
       audioElRef.current &&
       audioElRef.current.src &&
       audioElRef.current.src !== SILENT_WAV_DATA_URI &&
@@ -949,8 +988,8 @@ export function useSmartTTS() {
       setState(s => ({ ...s, rate: clamped }));
       persistSettings({ rate: clamped });
 
-      // Live playbackRate adjustment for Gemini audio (0 latency, 0 extra API calls!)
-      if (activeModeRef.current === 'gemini' && audioElRef.current) {
+      // Live playbackRate adjustment for Piper audio (0 latency!)
+      if (activeModeRef.current === 'piper' && audioElRef.current) {
         audioElRef.current.playbackRate = clamped;
         return;
       }
@@ -1004,20 +1043,23 @@ export function useSmartTTS() {
     [play, persistSettings]
   );
 
-  const updateGeminiConfig = useCallback(
-    (updates: Partial<GeminiTTSConfig>) => {
+  const updatePiperConfig = useCallback(
+    (updates: Partial<PiperTTSConfig>) => {
       setState(s => {
-        const next = { ...s.geminiConfig, ...updates };
-        geminiConfigRef.current = next;
-        saveGeminiTTSConfig(next);
-        return { ...s, geminiConfig: next, lastError: null };
+        const next = { ...s.piperConfig, ...updates };
+        piperConfigRef.current = next;
+        savePiperTTSConfig(next);
+        return { ...s, piperConfig: next, lastError: null };
       });
-      // Clear cached blobs if voice/model/style changed while keeping API key edits smooth
-      if (updates.voiceName || updates.model || updates.stylePresetId || updates.customStyle !== undefined) {
-        clearGeminiAudioCache();
+      if (updates.voiceId) {
+        clearPiperAudioCache();
+        if (activeModeRef.current === 'piper' && isPlayingRef.current && !isPausedRef.current) {
+          const resumePos = snapToWordStart(fullTextRef.current, currentGlobalIndexRef.current);
+          play(fullTextRef.current, resumePos, onCompleteRef.current);
+        }
       }
     },
-    []
+    [play]
   );
 
   const clearError = useCallback(() => {
@@ -1037,7 +1079,7 @@ export function useSmartTTS() {
     setPitch,
     setVoice,
     setEngine,
-    updateGeminiConfig,
+    updatePiperConfig,
     clearError,
     getVoices: () => voices,
     state,

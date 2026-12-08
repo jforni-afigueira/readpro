@@ -1068,16 +1068,29 @@ const App: React.FC = () => {
         {announcement || historyToast}
       </div>
 
-      {/* Toast Notification when Bookmark changes, Session restores, or TTS fallback triggers */}
-      {(announcement || historyToast || tts.state.lastError) && (
+      {/* Toast Notification when Bookmark changes, Session restores, Piper downloads, or TTS fallback triggers */}
+      {(announcement || historyToast || tts.state.piperDownloadProgress || tts.state.lastError) && (
         <div 
           role="status" 
           aria-live="polite"
-          className="fixed top-6 right-6 z-[80] bg-slate-900 text-white px-4 py-2.5 rounded-2xl shadow-xl border border-slate-700/50 text-xs font-medium flex items-center gap-2 max-w-sm animate-in fade-in slide-in-from-top-4 duration-200"
+          className="fixed top-6 right-4 left-4 sm:left-auto sm:right-6 z-[80] bg-slate-900 text-white px-4 py-2.5 rounded-2xl shadow-xl border border-slate-700/50 text-xs font-medium flex items-start gap-2.5 sm:max-w-sm animate-in fade-in slide-in-from-top-4 duration-200"
         >
-          <CheckCircle2 size={16} className={tts.state.lastError && !announcement && !historyToast ? "text-amber-400 shrink-0" : "text-emerald-400 shrink-0"} />
-          <span className="flex-1">{announcement || historyToast || tts.state.lastError}</span>
-          {tts.state.lastError && !announcement && !historyToast && (
+          <CheckCircle2
+            size={16}
+            className={`mt-0.5 shrink-0 ${
+              tts.state.lastError && !announcement && !historyToast && !tts.state.piperDownloadProgress
+                ? 'text-amber-400'
+                : 'text-emerald-400'
+            }`}
+          />
+          <div className="flex-1 min-w-0 break-words leading-relaxed">
+            {announcement ||
+              historyToast ||
+              (tts.state.piperDownloadProgress
+                ? `Baixando voz neural local (${tts.state.piperDownloadProgress.percent}% • ${tts.state.piperDownloadProgress.loadedMB}/${tts.state.piperDownloadProgress.totalMB} MB)...`
+                : tts.state.lastError)}
+          </div>
+          {tts.state.lastError && !announcement && !historyToast && !tts.state.piperDownloadProgress && (
             <button
               type="button"
               onClick={tts.clearError}

@@ -41,9 +41,9 @@ export interface TextMapItem {
   element: HTMLElement;
 }
 
-import type { TTSEngine, GeminiTTSConfig } from './utils/geminiTTS';
+import type { TTSEngine, PiperTTSConfig, PiperDownloadProgress } from './utils/piperTTS';
 
-export type { TTSEngine, GeminiTTSConfig };
+export type { TTSEngine, PiperTTSConfig, PiperDownloadProgress };
 
 export interface TTSState {
   isPlaying: boolean;
@@ -54,7 +54,8 @@ export interface TTSState {
   voiceURI: string | null;
   volume: number;
   engine: TTSEngine;
-  geminiConfig: GeminiTTSConfig;
+  piperConfig: PiperTTSConfig;
+  piperDownloadProgress: PiperDownloadProgress | null;
   lastError: string | null;
 }
 
@@ -71,7 +72,7 @@ export interface SmartTTSHook {
   setPitch: (pitch: number) => void;
   setVoice: (voiceURI: string) => void;
   setEngine: (engine: TTSEngine) => void;
-  updateGeminiConfig: (updates: Partial<GeminiTTSConfig>) => void;
+  updatePiperConfig: (updates: Partial<PiperTTSConfig>) => void;
   clearError: () => void;
   getVoices: () => SpeechSynthesisVoice[];
   state: TTSState;

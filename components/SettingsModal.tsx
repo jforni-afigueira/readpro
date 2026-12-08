@@ -4,16 +4,17 @@ import {
   ZoomIn, ZoomOut, Monitor, RotateCcw, Eraser, Maximize, Minimize,
   BookMarked, Clock, Upload, Mic, Play, Square, Check, Sparkles,
   User, UserCheck, Music, Timer, ChevronDown, EyeOff, Type, Palette, LogOut,
-  KeyRound, Eye, Loader2, ExternalLink, AlertCircle, Cpu
+  Loader2, AlertCircle, Cpu, Download, Trash2, HardDrive
 } from 'lucide-react';
-import { SmartTTSHook, ReadingTheme, TVModeConfig, DocFormat } from '../types';
+import { SmartTTSHook, ReadingTheme, TVModeConfig, DocFormat, PiperDownloadProgress } from '../types';
 import { SleepTimerState } from '../hooks/useSleepTimer';
 import {
-  GEMINI_TTS_MODELS,
-  GEMINI_TTS_VOICES,
-  GEMINI_TTS_STYLES,
-  synthesizeWithGeminiTTS,
-} from '../utils/geminiTTS';
+  PIPER_TTS_VOICES,
+  synthesizeWithPiperTTS,
+  getStoredPiperVoices,
+  preparePiperVoice,
+  removeStoredPiperVoice,
+} from '../utils/piperTTS';
 
 export type SettingsTab = 'visual' | 'voice' | 'tv' | 'commands';
 
@@ -99,8 +100,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [voiceFilter, setVoiceFilter] = useState<VoiceFilter>('all-pt');
-  const [geminiVoiceFilter, setGeminiVoiceFilter] = useState<'all' | 'female' | 'male'>('all');
-  const [showApiKey, setShowApiKey] = useState(false);
+  const [storedPiperVoices, setStoredPiperVoices] = useState<string[]>([]);
+  const [downloadingVoiceId, setDownloadingVoiceId] = useState<string | null>(null);
+  const [localDownloadProgress, setLocalDownloadProgress] = useState<PiperDownloadProgress | null>(null);
   const [isPlayingSample, setIsPlayingSample] = useState(false);
   const [isLoadingSample, setIsLoadingSample] = useState(false);
   const [sampleError, setSampleError] = useState<string | null>(null);
@@ -176,13 +178,48 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   }, [isOpen, tts.state.isPlaying, stopSamplePlayback]);
 
-  // Stop active sample if user switches TTS engine/voice/model inside settings
+  // Stop active sample if user switches TTS engine or Piper voice inside settings
   useEffect(() => {
     if (isPlayingSample || isLoadingSample) {
       stopSamplePlayback();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tts.state.engine, tts.state.geminiConfig.model, tts.state.geminiConfig.voiceName]);
+  }, [tts.state.engine, tts.state.piperConfig.voiceId]);
+
+  // Refresh locally cached Piper voices when opening Settings -> Voz & Áudio
+  useEffect(() => {
+    if (isOpen && activeTab === 'voice') {
+      getStoredPiperVoices().then(setStoredPiperVoices).catch(() => {});
+    }
+  }, [isOpen, activeTab, tts.state.engine]);
+
+  const handleDownloadPiperVoice = async (voiceId: string) => {
+    if (downloadingVoiceId) return;
+    setSampleError(null);
+    setDownloadingVoiceId(voiceId);
+    setLocalDownloadProgress({ voiceId, percent: 0, loadedMB: 0, totalMB: 63 });
+    try {
+      await preparePiperVoice(voiceId, (p) => setLocalDownloadProgress(p));
+      const updated = await getStoredPiperVoices();
+      setStoredPiperVoices(updated);
+      tts.updatePiperConfig({ voiceId });
+    } catch (err: any) {
+      setSampleError(err?.message || 'Não foi possível baixar o modelo de voz local.');
+    } finally {
+      setDownloadingVoiceId(null);
+      setLocalDownloadProgress(null);
+    }
+  };
+
+  const handleRemovePiperVoice = async (voiceId: string) => {
+    if (downloadingVoiceId) return;
+    stopSamplePlayback();
+    try {
+      await removeStoredPiperVoice(voiceId);
+      const updated = await getStoredPiperVoices();
+      setStoredPiperVoices(updated);
+    } catch {}
+  };
 
   const handlePitchSliderChange = (val: number) => {
     setDraftPitch(val);
@@ -265,23 +302,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       window.speechSynthesis.cancel();
     }
 
-    const samplePhrase =
-      'Olá! Esta é uma demonstração da voz configurada para a leitura dos seus livros no ReadPro.';
+    const isEnglishPiper =
+      tts.state.engine === 'piper' && tts.state.piperConfig.voiceId.startsWith('en_');
+    const samplePhrase = isEnglishPiper
+      ? 'Hello! This is a preview of the local neural voice running offline in your browser.'
+      : 'Olá! Esta é uma demonstração da voz neural local rodando gratuitamente no seu navegador.';
 
-    if (tts.state.engine === 'gemini') {
-      if (!tts.state.geminiConfig.apiKey.trim()) {
-        setSampleError('Cole sua chave da Gemini API acima para testar a voz Gemini 3.8.');
-        return;
-      }
+    if (tts.state.engine === 'piper') {
       const controller = new AbortController();
       sampleAbortRef.current = controller;
       try {
         setIsLoadingSample(true);
-        const audioUrl = await synthesizeWithGeminiTTS(
+        const audioUrl = await synthesizeWithPiperTTS(
           samplePhrase,
-          tts.state.geminiConfig,
-          controller.signal
+          tts.state.piperConfig,
+          controller.signal,
+          (p) => setLocalDownloadProgress(p)
         );
+        setLocalDownloadProgress(null);
+        getStoredPiperVoices().then(setStoredPiperVoices).catch(() => {});
         // Never start sample audio if user closed Settings, aborted, or started book playback
         if (controller.signal.aborted || !isOpenRef.current || bookPlayingRef.current) {
           setIsLoadingSample(false);
@@ -300,16 +339,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         };
         audio.onerror = () => {
           setIsPlayingSample(false);
-          setSampleError('Falha ao reproduzir o áudio retornado.');
+          setSampleError('Falha ao reproduzir o áudio neural gerado.');
         };
         setIsLoadingSample(false);
         setIsPlayingSample(true);
         await audio.play();
       } catch (err: any) {
+        setLocalDownloadProgress(null);
         setIsLoadingSample(false);
         setIsPlayingSample(false);
         if (err?.name !== 'AbortError') {
-          setSampleError(err?.message || 'Erro ao chamar a API Gemini TTS.');
+          setSampleError(err?.message || 'Erro ao sintetizar voz Piper Neural.');
         }
       } finally {
         if (sampleAbortRef.current === controller) {
@@ -341,10 +381,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     window.speechSynthesis.speak(u);
   };
 
-  const visibleGeminiVoices = useMemo(() => {
-    if (geminiVoiceFilter === 'all') return GEMINI_TTS_VOICES;
-    return GEMINI_TTS_VOICES.filter((v) => v.gender === geminiVoiceFilter);
-  }, [geminiVoiceFilter]);
+  const activeDownloadProgress = localDownloadProgress || tts.state.piperDownloadProgress;
+  const hasNativeNeuralVoice = useMemo(
+    () => categorizedVoices.some((v) => v.isPT && v.isNatural),
+    [categorizedVoices]
+  );
 
   if (!isOpen) return null;
 
@@ -732,9 +773,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <Cpu size={14} className="text-amber-500" />
                     Motor de Síntese de Voz
                   </span>
-                  {tts.state.engine === 'gemini' && (
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-500 border border-amber-500/30">
-                      {tts.state.geminiConfig.model}
+                  {tts.state.engine === 'piper' && (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500 border border-emerald-500/30">
+                      100% Gratuito &amp; Local
                     </span>
                   )}
                 </div>
@@ -752,163 +793,49 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       {tts.state.engine === 'browser' && <Check size={14} strokeWidth={3} />}
                     </div>
                     <p className="text-[11px] opacity-80 mt-0.5">
-                      Gratuita, instantânea e 100% offline.
+                      Instantânea, leve e sem download (no Edge inclui vozes Online Natural).
                     </p>
                   </button>
 
                   <button
                     type="button"
-                    onClick={() => tts.setEngine('gemini')}
+                    onClick={() => tts.setEngine('piper')}
                     className={`p-3 rounded-xl border text-left transition active:scale-[0.99] ${
-                      tts.state.engine === 'gemini' ? accentActive : pillBtn
+                      tts.state.engine === 'piper' ? accentActive : pillBtn
                     }`}
                   >
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-bold flex items-center gap-1.5">
                         <Sparkles size={13} />
-                        Gemini 3.8 TTS (IA)
+                        Piper Neural Local (IA)
                       </span>
-                      {tts.state.engine === 'gemini' && <Check size={14} strokeWidth={3} />}
+                      {tts.state.engine === 'piper' && <Check size={14} strokeWidth={3} />}
                     </div>
                     <p className="text-[11px] opacity-80 mt-0.5">
-                      Qualidade de audiolivro com fallback automático offline.
+                      Roda direto no Chrome sem limites, sem API e funciona offline.
                     </p>
                   </button>
                 </div>
 
-                {/* Gemini API Key, Model & Style Config */}
-                {tts.state.engine === 'gemini' && (
-                  <div className="pt-3 border-t border-black/10 dark:border-white/10 space-y-3">
-                    {/* API Key Input */}
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <label htmlFor="gemini-api-key" className={`text-xs font-bold flex items-center gap-1.5 ${headingText}`}>
-                          <KeyRound size={13} className="text-amber-500" />
-                          Chave da Gemini API
-                        </label>
-                        <a
-                          href="https://aistudio.google.com/apikey"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-[11px] font-semibold text-amber-500 hover:underline flex items-center gap-1"
-                        >
-                          Obter no AI Studio
-                          <ExternalLink size={11} />
-                        </a>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <div className="relative flex-1">
-                          <input
-                            id="gemini-api-key"
-                            type={showApiKey ? 'text' : 'password'}
-                            value={tts.state.geminiConfig.apiKey}
-                            onChange={(e) => tts.updateGeminiConfig({ apiKey: e.target.value })}
-                            placeholder="AIzaSy..."
-                            autoComplete="off"
-                            className={`w-full pl-3 pr-9 py-2 rounded-xl text-xs font-mono border outline-none focus:ring-2 focus:ring-amber-500 ${
-                              isDark
-                                ? 'bg-[#0b0d12] border-white/12 text-[#e8e6df] placeholder:text-stone-600'
-                                : isSepia
-                                ? 'bg-[#fbf5e7] border-[#d6c29d] text-[#2e2115]'
-                                : 'bg-stone-50 border-stone-300 text-stone-900'
-                            }`}
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setShowApiKey((v) => !v)}
-                            className="absolute right-2.5 top-1/2 -translate-y-1/2 opacity-60 hover:opacity-100"
-                            aria-label={showApiKey ? 'Ocultar chave' : 'Mostrar chave'}
-                          >
-                            {showApiKey ? <EyeOff size={14} /> : <Eye size={14} />}
-                          </button>
-                        </div>
-                        {tts.state.geminiConfig.apiKey && (
-                          <button
-                            type="button"
-                            onClick={() => tts.updateGeminiConfig({ apiKey: '' })}
-                            className={`px-2.5 py-2 rounded-xl text-xs border transition ${pillBtn}`}
-                            title="Remover chave deste navegador"
-                          >
-                            Limpar
-                          </button>
-                        )}
-                      </div>
-                      <p className={`text-[11px] ${mutedText}`}>
-                        Salva apenas no armazenamento local deste dispositivo (nunca enviada ao GitHub).
-                      </p>
-                    </div>
-
-                    {/* Model Selection */}
-                    <div className="space-y-1.5">
-                      <span className={`block text-xs font-bold ${headingText}`}>Modelo Gemini TTS</span>
-                      <div className="grid grid-cols-1 gap-1.5">
-                        {GEMINI_TTS_MODELS.map((m) => {
-                          const selected = tts.state.geminiConfig.model === m.id;
-                          return (
-                            <button
-                              key={m.id}
-                              type="button"
-                              onClick={() => tts.updateGeminiConfig({ model: m.id })}
-                              className={`p-2.5 rounded-xl border text-left flex items-center justify-between gap-2 transition ${
-                                selected ? accentActive : pillBtn
-                              }`}
-                            >
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-2 flex-wrap">
-                                  <span className="text-xs font-bold">{m.name}</span>
-                                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-black/15">
-                                    {m.badge}
-                                  </span>
-                                </div>
-                                <p className="text-[11px] opacity-80 mt-0.5">{m.description}</p>
-                              </div>
-                              {selected && <Check size={15} strokeWidth={3} className="shrink-0" />}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    {/* Style / Direction Presets */}
-                    <div className="space-y-1.5">
-                      <span className={`block text-xs font-bold ${headingText}`}>Estilo da Narração</span>
-                      <div className="grid grid-cols-2 gap-1.5">
-                        {GEMINI_TTS_STYLES.map((st) => (
-                          <button
-                            key={st.id}
-                            type="button"
-                            onClick={() => tts.updateGeminiConfig({ stylePresetId: st.id, customStyle: '' })}
-                            className={`py-1.5 px-2.5 rounded-lg text-xs border transition ${
-                              tts.state.geminiConfig.stylePresetId === st.id && !tts.state.geminiConfig.customStyle
-                                ? accentActive
-                                : pillBtn
-                            }`}
-                          >
-                            {st.label}
-                          </button>
-                        ))}
-                      </div>
-                      <input
-                        type="text"
-                        value={tts.state.geminiConfig.customStyle}
-                        onChange={(e) => tts.updateGeminiConfig({ customStyle: e.target.value })}
-                        placeholder="Opcional: direção personalizada (ex.: leia com suspense suave)..."
-                        className={`w-full px-3 py-1.5 rounded-xl text-xs border outline-none focus:ring-2 focus:ring-amber-500 ${
-                          isDark
-                            ? 'bg-[#0b0d12] border-white/12 text-[#e8e6df] placeholder:text-stone-600'
-                            : isSepia
-                            ? 'bg-[#fbf5e7] border-[#d6c29d] text-[#2e2115]'
-                            : 'bg-stone-50 border-stone-300 text-stone-900'
-                        }`}
-                      />
-                    </div>
+                {tts.state.engine === 'piper' && (
+                  <div className={`p-2.5 rounded-xl border text-[11px] flex items-start gap-2 ${
+                    isDark
+                      ? 'bg-emerald-500/8 border-emerald-500/20 text-emerald-300/90'
+                      : isSepia
+                      ? 'bg-[#e9dcc4]/70 border-[#c9b18a] text-[#4c3823]'
+                      : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  }`}>
+                    <HardDrive size={14} className="mt-0.5 shrink-0 text-emerald-500" />
+                    <span>
+                      Na primeira leitura, o Chrome baixa a voz neural (~63 MB) uma única vez para o cache local. Depois disso, a narração é <strong>ilimitada, gratuita e funciona offline</strong>.
+                    </span>
                   </div>
                 )}
 
                 {tts.state.lastError && (
                   <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-400 text-xs flex items-start gap-2">
                     <AlertCircle size={14} className="mt-0.5 shrink-0" />
-                    <span className="flex-1">{tts.state.lastError}</span>
+                    <span className="flex-1 break-words">{tts.state.lastError}</span>
                   </div>
                 )}
               </div>
@@ -1071,57 +998,121 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
 
-              {/* Voice Selection (Gemini Studio Voices OR Browser Native Voices) */}
-              {tts.state.engine === 'gemini' ? (
+              {/* Voice Selection (Piper Local Neural Voices OR Browser Native Voices) */}
+              {tts.state.engine === 'piper' ? (
                 <div className={`rounded-2xl p-4 border space-y-3 ${sectionCard}`}>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className={`text-xs sm:text-sm font-bold flex items-center gap-2 ${headingText}`}>
                       <Sparkles size={15} className="text-amber-500" />
-                      Vozes Gemini 3.8 ({visibleGeminiVoices.length})
+                      Vozes Neurais Piper ({PIPER_TTS_VOICES.length})
                     </span>
-                    <div className="flex items-center gap-1">
-                      {([
-                        { id: 'all', label: 'Todas' },
-                        { id: 'female', label: 'Fem' },
-                        { id: 'male', label: 'Masc' },
-                      ] as Array<{ id: 'all' | 'female' | 'male'; label: string }>).map((f) => (
-                        <button
-                          key={f.id}
-                          type="button"
-                          onClick={() => setGeminiVoiceFilter(f.id)}
-                          className={`px-2 py-1 rounded-lg text-[11px] border transition ${
-                            geminiVoiceFilter === f.id ? accentActive : pillBtn
-                          }`}
-                        >
-                          {f.label}
-                        </button>
-                      ))}
-                    </div>
+                    <span className={`text-[11px] ${mutedText}`}>
+                      {storedPiperVoices.length > 0
+                        ? `${storedPiperVoices.length} em cache offline`
+                        : 'Download único no 1º uso'}
+                    </span>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-52 overflow-y-auto pr-1">
-                    {visibleGeminiVoices.map((v) => {
-                      const isSelected = tts.state.geminiConfig.voiceName === v.id;
+                  {activeDownloadProgress && (
+                    <div className={`p-3 rounded-xl border space-y-1.5 ${
+                      isDark ? 'bg-amber-500/10 border-amber-500/30' : 'bg-amber-50 border-amber-200'
+                    }`}>
+                      <div className="flex items-center justify-between text-xs font-semibold">
+                        <span className="flex items-center gap-1.5 text-amber-500">
+                          <Loader2 size={13} className="animate-spin" />
+                          Baixando modelo neural...
+                        </span>
+                        <span className="font-mono text-amber-500">
+                          {activeDownloadProgress.percent}% ({activeDownloadProgress.loadedMB}/{activeDownloadProgress.totalMB} MB)
+                        </span>
+                      </div>
+                      <div className="w-full h-2 rounded-full bg-black/15 dark:bg-white/10 overflow-hidden">
+                        <div
+                          className="h-full bg-amber-500 transition-all duration-200 rounded-full"
+                          style={{ width: `${activeDownloadProgress.percent}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="space-y-2">
+                    {PIPER_TTS_VOICES.map((v) => {
+                      const isSelected = tts.state.piperConfig.voiceId === v.id;
+                      const isCached = storedPiperVoices.includes(v.id);
+                      const isDownloadingThis = downloadingVoiceId === v.id;
                       return (
-                        <button
+                        <div
                           key={v.id}
-                          type="button"
-                          onClick={() => tts.updateGeminiConfig({ voiceName: v.id })}
-                          className={`p-2.5 rounded-xl border text-left flex items-center justify-between gap-2 transition ${
+                          className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 transition ${
                             isSelected ? accentActive : pillBtn
                           }`}
                         >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span className="shrink-0 opacity-80">
-                              {v.gender === 'female' ? <User size={14} /> : <UserCheck size={14} />}
+                          <button
+                            type="button"
+                            onClick={() => tts.updatePiperConfig({ voiceId: v.id })}
+                            className="flex-1 min-w-0 text-left flex items-center gap-2.5"
+                          >
+                            <span className="shrink-0 opacity-85">
+                              {v.gender === 'female' ? <User size={15} /> : <UserCheck size={15} />}
                             </span>
-                            <div className="min-w-0">
-                              <span className="text-xs font-bold block truncate">{v.label}</span>
-                              <span className="text-[10px] opacity-75 block truncate">{v.description}</span>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-xs font-bold truncate">{v.label}</span>
+                                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-black/15">
+                                  {v.lang}
+                                </span>
+                                {v.recommended && (
+                                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-500">
+                                    Recomendada
+                                  </span>
+                                )}
+                                {isCached && (
+                                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-500">
+                                    Offline
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11px] opacity-80 truncate mt-0.5">{v.description}</p>
                             </div>
+                          </button>
+
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {isCached ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleRemovePiperVoice(v.id);
+                                }}
+                                disabled={Boolean(downloadingVoiceId)}
+                                className="p-1.5 rounded-lg hover:bg-rose-500/20 text-rose-400 transition disabled:opacity-40"
+                                title="Remover modelo do cache local"
+                                aria-label={`Remover ${v.label} do cache`}
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleDownloadPiperVoice(v.id);
+                                }}
+                                disabled={Boolean(downloadingVoiceId)}
+                                className="px-2 py-1 rounded-lg text-[10px] font-bold bg-black/15 hover:bg-black/25 flex items-center gap-1 transition disabled:opacity-40"
+                                title={`Baixar ${v.label} (${v.sizeLabel}) para uso offline`}
+                              >
+                                {isDownloadingThis ? (
+                                  <Loader2 size={11} className="animate-spin" />
+                                ) : (
+                                  <Download size={11} />
+                                )}
+                                <span>{isDownloadingThis ? 'Baixando...' : v.sizeLabel}</span>
+                              </button>
+                            )}
+                            {isSelected && <Check size={14} strokeWidth={3} className="shrink-0" />}
                           </div>
-                          {isSelected && <Check size={14} strokeWidth={3} className="shrink-0" />}
-                        </button>
+                        </div>
                       );
                     })}
                   </div>
@@ -1129,18 +1120,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   {sampleError && (
                     <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-400 text-xs flex items-start gap-2">
                       <AlertCircle size={14} className="mt-0.5 shrink-0" />
-                      <span>{sampleError}</span>
+                      <span className="break-words">{sampleError}</span>
                     </div>
                   )}
 
-                  <div className="flex items-center justify-between pt-2 border-t border-black/10 dark:border-white/10">
+                  <div className="flex items-center justify-between pt-2 border-t border-black/10 dark:border-white/10 gap-2">
                     <span className={`text-[11px] ${mutedText}`}>
-                      Velocidade aplicada ao vivo sem custo extra
+                      Velocidade ajustada ao vivo (0.5x – 4.0x)
                     </span>
                     <button
                       type="button"
                       onClick={handlePlaySample}
-                      disabled={isLoadingSample}
+                      disabled={isLoadingSample || Boolean(downloadingVoiceId)}
                       className={`px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition disabled:opacity-60 ${
                         isPlayingSample ? 'bg-amber-600 text-white border-amber-500' : accentActive
                       }`}
@@ -1153,7 +1144,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <Play size={12} fill="currentColor" />
                       )}
                       <span>
-                        {isLoadingSample ? 'Gerando...' : isPlayingSample ? 'Parar Teste' : 'Testar Voz Gemini'}
+                        {isLoadingSample ? 'Sintetizando...' : isPlayingSample ? 'Parar Teste' : 'Testar Voz Neural'}
                       </span>
                     </button>
                   </div>
@@ -1220,6 +1211,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     );
                   })}
                 </div>
+
+                {!hasNativeNeuralVoice && (
+                  <p className={`text-[11px] leading-relaxed ${mutedText}`}>
+                    Dica: para voz neural mais natural no Chrome, selecione <strong>Piper Neural Local (IA)</strong> acima (gratuito e ilimitado), ou abra o ReadPro no Microsoft Edge para usar as vozes <em>Online Natural</em>.
+                  </p>
+                )}
 
                 <div className="flex items-center justify-between pt-2 border-t border-black/10 dark:border-white/10">
                   <button
