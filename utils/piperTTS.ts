@@ -40,15 +40,6 @@ export const PIPER_TTS_VOICES: PiperTTSVoice[] = [
     recommended: true,
   },
   {
-    id: 'pt_BR-edresson-low',
-    label: 'Edresson (Brasil)',
-    lang: 'pt-BR',
-    gender: 'male',
-    quality: 'Leve',
-    sizeLabel: '~63 MB',
-    description: 'Voz neural brasileira alternativa, rápida em qualquer computador',
-  },
-  {
     id: 'pt_PT-tugão-medium',
     label: 'Tugão (Portugal)',
     lang: 'pt-PT',
@@ -209,6 +200,7 @@ async function ensurePiperSession(
 
 /**
  * Lists voice IDs already downloaded and persisted in the browser's OPFS cache.
+ * Automatically purges legacy incompatible 130-symbol models (e.g. pt_BR-edresson-low).
  */
 export async function getStoredPiperVoices(): Promise<string[]> {
   try {
@@ -216,7 +208,12 @@ export async function getStoredPiperVoices(): Promise<string[]> {
       return [];
     }
     const mod = await loadPiperModule();
-    return await mod.stored();
+    const list = await mod.stored();
+    if (list.includes('pt_BR-edresson-low')) {
+      mod.remove('pt_BR-edresson-low' as any).catch(() => {});
+    }
+    const allowed = new Set(PIPER_TTS_VOICES.map((v) => v.id));
+    return list.filter((id) => allowed.has(id));
   } catch {
     return [];
   }
@@ -281,7 +278,10 @@ export async function synthesizeWithPiperTTS(
     throw new Error('Texto vazio para síntese local.');
   }
 
-  const voiceId = cfg.voiceId || DEFAULT_PIPER_TTS_CONFIG.voiceId;
+  const requestedVoiceId = cfg.voiceId || DEFAULT_PIPER_TTS_CONFIG.voiceId;
+  const voiceId = PIPER_TTS_VOICES.some((v) => v.id === requestedVoiceId)
+    ? requestedVoiceId
+    : DEFAULT_PIPER_TTS_CONFIG.voiceId;
   const cacheKey = getCacheKey(cleaned, voiceId);
   const cached = audioBlobCache.get(cacheKey);
   if (cached) {
