@@ -56,7 +56,7 @@ interface SettingsModalProps {
   onExitTVMode: () => void;
 }
 
-type VoiceFilter = 'all-pt' | 'female' | 'male' | 'all';
+type VoiceFilter = 'all-pt' | 'female' | 'male';
 
 interface VoiceInfo {
   voice: SpeechSynthesisVoice;
@@ -272,13 +272,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }, [voices]);
 
   const visibleVoices = useMemo(() => {
-    let list = categorizedVoices;
-    if (voiceFilter === 'all-pt') list = list.filter(v => v.isPT);
-    else if (voiceFilter === 'female') list = list.filter(v => v.gender === 'female');
+    let list = categorizedVoices.filter(v => v.isPT);
+    if (voiceFilter === 'female') list = list.filter(v => v.gender === 'female');
     else if (voiceFilter === 'male') list = list.filter(v => v.gender === 'male');
 
     return list.sort((a, b) => {
-      if (a.isPT !== b.isPT) return a.isPT ? -1 : 1;
       if (a.isNatural !== b.isNatural) return a.isNatural ? -1 : 1;
       return a.displayName.localeCompare(b.displayName);
     });
@@ -302,11 +300,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       window.speechSynthesis.cancel();
     }
 
-    const isEnglishPiper =
-      tts.state.engine === 'piper' && tts.state.piperConfig.voiceId.startsWith('en_');
-    const samplePhrase = isEnglishPiper
-      ? 'Hello! This is a preview of the local neural voice running offline in your browser.'
-      : 'Olá! Esta é uma demonstração da voz neural local rodando gratuitamente no seu navegador.';
+    const samplePhrase =
+      'Olá! Esta é uma demonstração da voz configurada para a leitura dos seus livros no ReadPro.';
 
     if (tts.state.engine === 'piper') {
       const controller = new AbortController();
@@ -1158,10 +1153,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </span>
                   <div className="flex items-center gap-1">
                     {([
-                      { id: 'all-pt', label: 'PT' },
+                      { id: 'all-pt', label: 'Todas' },
                       { id: 'female', label: 'Fem' },
                       { id: 'male', label: 'Masc' },
-                      { id: 'all', label: 'Todas' },
                     ] as Array<{ id: VoiceFilter; label: string }>).map((f) => (
                       <button
                         key={f.id}

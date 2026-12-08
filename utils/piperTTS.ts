@@ -3,7 +3,7 @@ export type TTSEngine = 'browser' | 'piper';
 export interface PiperTTSVoice {
   id: string;
   label: string;
-  lang: 'pt-BR' | 'pt-PT' | 'en-US';
+  lang: 'pt-BR' | 'pt-PT';
   gender: 'male' | 'female';
   quality: string;
   sizeLabel: string;
@@ -47,24 +47,6 @@ export const PIPER_TTS_VOICES: PiperTTSVoice[] = [
     quality: 'Natural',
     sizeLabel: '~63 MB',
     description: 'Voz neural em Português de Portugal para obras lusófonas',
-  },
-  {
-    id: 'en_US-lessac-medium',
-    label: 'Lessac (Inglês)',
-    lang: 'en-US',
-    gender: 'female',
-    quality: 'Natural',
-    sizeLabel: '~63 MB',
-    description: 'Voz feminina neural natural para leitura de livros em inglês',
-  },
-  {
-    id: 'en_US-ryan-medium',
-    label: 'Ryan (Inglês)',
-    lang: 'en-US',
-    gender: 'male',
-    quality: 'Natural',
-    sizeLabel: '~63 MB',
-    description: 'Voz masculina neural expressiva para livros em inglês',
   },
 ];
 
@@ -209,10 +191,12 @@ export async function getStoredPiperVoices(): Promise<string[]> {
     }
     const mod = await loadPiperModule();
     const list = await mod.stored();
-    if (list.includes('pt_BR-edresson-low')) {
-      mod.remove('pt_BR-edresson-low' as any).catch(() => {});
-    }
     const allowed = new Set(PIPER_TTS_VOICES.map((v) => v.id));
+    for (const id of list) {
+      if (!allowed.has(id)) {
+        mod.remove(id as any).catch(() => {});
+      }
+    }
     return list.filter((id) => allowed.has(id));
   } catch {
     return [];

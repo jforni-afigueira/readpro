@@ -332,10 +332,7 @@ export function useSmartTTS() {
     };
 
     const sortedPt = ptVoices.sort((a, b) => getScore(b) - getScore(a));
-    const nonPt = voiceList.filter(
-      v => v && (typeof v.lang !== 'string' || !v.lang.replace('_', '-').toLowerCase().startsWith('pt'))
-    );
-    return [...sortedPt, ...nonPt];
+    return sortedPt.length > 0 ? sortedPt : voiceList.filter(Boolean);
   };
 
   useEffect(() => {
