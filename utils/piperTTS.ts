@@ -3,7 +3,7 @@ export type TTSEngine = 'browser' | 'piper';
 export interface PiperTTSVoice {
   id: string;
   label: string;
-  lang: 'pt-BR' | 'pt-PT';
+  lang: 'pt-BR';
   gender: 'male' | 'female';
   quality: string;
   sizeLabel: string;
@@ -38,15 +38,6 @@ export const PIPER_TTS_VOICES: PiperTTSVoice[] = [
     sizeLabel: '~63 MB',
     description: 'Voz neural brasileira equilibrada e clara, ideal para livros longos',
     recommended: true,
-  },
-  {
-    id: 'pt_PT-tugão-medium',
-    label: 'Tugão (Portugal)',
-    lang: 'pt-PT',
-    gender: 'male',
-    quality: 'Natural',
-    sizeLabel: '~63 MB',
-    description: 'Voz neural em Português de Portugal para obras lusófonas',
   },
 ];
 
