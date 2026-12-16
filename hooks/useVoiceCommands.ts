@@ -1,5 +1,12 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 
+export interface VoiceCommandContext {
+  isTVMode?: boolean;
+  isFullScreen?: boolean;
+  isModalOpen?: boolean;
+  isTTSPlaying?: boolean;
+}
+
 export interface VoiceCommandHandlers {
   onPause: () => void;
   onResume: () => void;
@@ -49,6 +56,10 @@ export interface VoiceCommandHandlers {
   // TV / Projection Mode Handlers
   onEnterTVMode?: () => void;
   onExitTVMode?: () => void;
+  // Context-aware generic "sair" / "fechar"
+  onContextExit?: () => void;
+  // Live UI state context for disambiguation
+  context?: VoiceCommandContext;
 }
 
 export interface VoiceFeedback {
@@ -63,6 +74,8 @@ interface ScoredMatch {
   actionKey: string;
   actionLabel: string;
   allowInterim: boolean;
+  /** If true, only matches when the unconsumed utterance is short/standalone (<= 2 words) */
+  standaloneOnly: boolean;
   start: number;
   end: number;
   length: number;
@@ -71,12 +84,16 @@ interface ScoredMatch {
   execute: () => void;
 }
 
+interface SlotConsumptionState {
+  consumedWordCount: number;
+  lastActionKey: string;
+  finalized: boolean;
+}
+
 /**
  * Normalizes Brazilian Portuguese speech transcripts:
- * - lowercases
- * - removes accents/diacritics
- * - strips punctuation
- * - normalizes common PT-BR speech variants ("t v", "teve", "televisao" -> "tv"; "full screen" -> "fullscreen")
+ * - lowercases & strips accents/punctuation
+ * - corrects common Chrome PT-BR ASR slips for TV & fullscreen ("t v", "teve", "mudo tv", "moto tv", "full screen")
  */
 function normalizeTranscript(raw: string): string {
   return raw
@@ -84,10 +101,12 @@ function normalizeTranscript(raw: string): string {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[.,!?;:"'()\[\]{}-]/g, ' ')
-    .replace(/\bt\s+v\b/g, 'tv')
+    .replace(/\bt\s*\.?\s*v\b/g, 'tv')
     .replace(/\bteve\b/g, 'tv')
     .replace(/\btelevisao\b/g, 'tv')
     .replace(/\btelevisor\b/g, 'tv')
+    .replace(/\b(?:mudo|moto|modu|mod)\s+(?:de\s+|da\s+|do\s+)?tv\b/g, 'modo tv')
+    .replace(/\bmodo\s+(?:de\s+|da\s+|do\s+)?tv\b/g, 'modo tv')
     .replace(/\bfull\s+screen\b/g, 'fullscreen')
     .replace(/\s+/g, ' ')
     .trim();
@@ -148,19 +167,23 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
   const [micStatus, setMicStatus] = useState<MicStatus>('idle');
   const [lastCommand, setLastCommand] = useState<string | null>(null);
   const [lastFeedback, setLastFeedback] = useState<VoiceFeedback | null>(null);
+  const [interimTranscript, setInterimTranscript] = useState<string>('');
 
   const lastCommandTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const restartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const interimDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const recognitionRef = useRef<any>(null);
   const isListeningRef = useRef(false);
   const isServiceRunningRef = useRef(false);
+  const isStartingRef = useRef(false);
+  const startRequestedAtRef = useRef<number>(0);
+  const lastLiveSignalAtRef = useRef<number>(0);
   const handlersRef = useRef(handlers);
   const sessionTokenRef = useRef(0);
 
-  // Per-slot consumed character offset so consecutive overlapping commands in the same
-  // continuous recognition slot (e.g. "modo tv ... sair do modo tv") are NEVER ignored!
-  const consumedOffsetsRef = useRef<Map<number, number>>(new Map());
+  // Word-count based per-slot tracking (immune to 1-char interim revisions!)
+  const slotStatesRef = useRef<Map<number, SlotConsumptionState>>(new Map());
   const lastActionRef = useRef<{ key: string; time: number }>({ key: '', time: 0 });
   const consecutiveErrorsRef = useRef<number>(0);
 
@@ -172,16 +195,24 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
     handlersRef.current = handlers;
   }, [handlers]);
 
+  const clearInterimDebounce = useCallback(() => {
+    if (interimDebounceTimerRef.current) {
+      clearTimeout(interimDebounceTimerRef.current);
+      interimDebounceTimerRef.current = null;
+    }
+  }, []);
+
   const showFeedback = useCallback((transcript: string, matched: boolean, actionLabel?: string) => {
     if (lastCommandTimerRef.current) {
       clearTimeout(lastCommandTimerRef.current);
     }
+    setInterimTranscript('');
     setLastCommand(actionLabel ? `${transcript} → ${actionLabel}` : transcript);
     setLastFeedback({ transcript, matched, actionLabel });
     lastCommandTimerRef.current = setTimeout(() => {
       setLastCommand(null);
       setLastFeedback(null);
-    }, matched ? 2400 : 1800);
+    }, matched ? 2600 : 1800);
   }, []);
 
   const clearRestartTimer = useCallback(() => {
@@ -191,16 +222,18 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
     }
   }, []);
 
-  const stopRecognition = useCallback(() => {
-    sessionTokenRef.current++;
-    clearRestartTimer();
+  const teardownInstance = useCallback(() => {
+    clearInterimDebounce();
     isServiceRunningRef.current = false;
-    consumedOffsetsRef.current.clear();
+    isStartingRef.current = false;
+    slotStatesRef.current.clear();
 
     if (recognitionRef.current) {
       const rec = recognitionRef.current;
       recognitionRef.current = null;
       rec.onstart = null;
+      rec.onaudiostart = null;
+      rec.onspeechstart = null;
       rec.onend = null;
       rec.onerror = null;
       rec.onresult = null;
@@ -212,7 +245,14 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
         } catch {}
       }
     }
-  }, [clearRestartTimer]);
+  }, [clearInterimDebounce]);
+
+  const stopRecognition = useCallback(() => {
+    sessionTokenRef.current++;
+    clearRestartTimer();
+    setInterimTranscript('');
+    teardownInstance();
+  }, [clearRestartTimer, teardownInstance]);
 
   const startRecognition = useCallback(() => {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -225,22 +265,15 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
     }
 
     if (!isListeningRef.current) return;
-    if (isServiceRunningRef.current && recognitionRef.current) return;
+    if ((isServiceRunningRef.current || isStartingRef.current) && recognitionRef.current) return;
 
     clearRestartTimer();
-    const myToken = ++sessionTokenRef.current;
+    teardownInstance();
 
-    if (recognitionRef.current) {
-      const prev = recognitionRef.current;
-      recognitionRef.current = null;
-      prev.onstart = null;
-      prev.onend = null;
-      prev.onerror = null;
-      prev.onresult = null;
-      try {
-        prev.abort?.();
-      } catch {}
-    }
+    const myToken = ++sessionTokenRef.current;
+    isStartingRef.current = true;
+    startRequestedAtRef.current = Date.now();
+    lastLiveSignalAtRef.current = Date.now();
 
     try {
       const recognition = new SpeechRecognition();
@@ -249,24 +282,71 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
       recognition.interimResults = true;
       recognition.maxAlternatives = 3;
 
-      consumedOffsetsRef.current.clear();
+      const executeMatchedCommand = (
+        slotIndex: number,
+        match: ScoredMatch,
+        totalWordsInSlot: number,
+        isFinal: boolean
+      ) => {
+        const now = Date.now();
+        // Prevent duplicate firing of the exact same command within 900ms,
+        // while allowing immediate opposite commands (e.g. "modo tv" -> "sair do modo tv")!
+        const isSameRecent =
+          lastActionRef.current.key === match.actionKey &&
+          now - lastActionRef.current.time < 950;
+        const isTooRapidAny = now - lastActionRef.current.time < 180;
+
+        if (isSameRecent || isTooRapidAny) {
+          slotStatesRef.current.set(slotIndex, {
+            consumedWordCount: totalWordsInSlot,
+            lastActionKey: match.actionKey,
+            finalized: isFinal,
+          });
+          return;
+        }
+
+        clearInterimDebounce();
+        slotStatesRef.current.set(slotIndex, {
+          consumedWordCount: totalWordsInSlot,
+          lastActionKey: match.actionKey,
+          finalized: isFinal,
+        });
+        lastActionRef.current = { key: match.actionKey, time: now };
+        match.execute();
+        showFeedback(match.matchedText, true, match.actionLabel);
+      };
 
       recognition.onstart = () => {
         if (myToken !== sessionTokenRef.current) return;
+        isStartingRef.current = false;
         isServiceRunningRef.current = true;
         consecutiveErrorsRef.current = 0;
+        lastLiveSignalAtRef.current = Date.now();
         setMicStatus('listening');
+      };
+
+      recognition.onaudiostart = () => {
+        if (myToken !== sessionTokenRef.current) return;
+        lastLiveSignalAtRef.current = Date.now();
+      };
+
+      recognition.onspeechstart = () => {
+        if (myToken !== sessionTokenRef.current) return;
+        lastLiveSignalAtRef.current = Date.now();
       };
 
       recognition.onend = () => {
         if (myToken !== sessionTokenRef.current) return;
+        clearInterimDebounce();
+        isStartingRef.current = false;
         isServiceRunningRef.current = false;
         recognitionRef.current = null;
-        consumedOffsetsRef.current.clear();
+        slotStatesRef.current.clear();
+        setInterimTranscript('');
 
         if (isListeningRef.current) {
           setMicStatus('reconnecting');
-          const backoffMs = Math.min(220 + consecutiveErrorsRef.current * 350, 2000);
+          const backoffMs = Math.min(200 + consecutiveErrorsRef.current * 300, 1800);
           clearRestartTimer();
           restartTimerRef.current = setTimeout(() => {
             restartTimerRef.current = null;
@@ -292,6 +372,7 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
         if (err === 'not-allowed' || err === 'service-not-allowed') {
           isListeningRef.current = false;
           isServiceRunningRef.current = false;
+          isStartingRef.current = false;
           setIsListening(false);
           setMicStatus('error');
           clearRestartTimer();
@@ -299,13 +380,14 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
           return;
         }
 
-        if (err === 'audio-capture') {
-          setMicStatus('error');
+        if (err === 'audio-capture' || err === 'network') {
+          setMicStatus('reconnecting');
         }
       };
 
       recognition.onresult = (event: any) => {
         if (myToken !== sessionTokenRef.current) return;
+        lastLiveSignalAtRef.current = Date.now();
 
         const startIdx = typeof event.resultIndex === 'number' ? event.resultIndex : event.results.length - 1;
 
@@ -314,52 +396,97 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
           if (!result || result.length === 0) continue;
 
           const isFinal = Boolean(result.isFinal);
-          const prevConsumed = consumedOffsetsRef.current.get(i) || 0;
+          const prevState = slotStatesRef.current.get(i);
+          if (prevState?.finalized) continue;
 
-          // Evaluate up to 3 alternatives, slicing ONLY the unconsumed tail of this utterance slot
+          const primaryRaw = result[0]?.transcript || '';
+          const primaryNorm = normalizeTranscript(primaryRaw);
+          const primaryWords = primaryNorm ? primaryNorm.split(' ') : [];
+
+          // Determine safe word offset inside this continuous slot
+          const consumedWords = prevState
+            ? Math.min(prevState.consumedWordCount, primaryWords.length)
+            : 0;
+          const primaryTailWords = primaryWords.slice(consumedWords);
+          const primaryTail = primaryTailWords.join(' ').trim();
+
+          // Show live interim text in the pill so user always knows the mic is alive
+          if (!isFinal && primaryTail) {
+            setInterimTranscript(primaryTail);
+          } else if (isFinal) {
+            setInterimTranscript('');
+          }
+
+          if (!primaryTail) {
+            if (isFinal) {
+              slotStatesRef.current.set(i, {
+                consumedWordCount: primaryWords.length,
+                lastActionKey: prevState?.lastActionKey || '',
+                finalized: true,
+              });
+            }
+            continue;
+          }
+
+          // Evaluate up to 3 alternatives on the unconsumed word tail
           let bestMatch: ScoredMatch | null = null;
-          let matchedTailLen = 0;
-
           for (let alt = 0; alt < result.length; alt++) {
             const rawAlt = result[alt]?.transcript;
             if (!rawAlt || typeof rawAlt !== 'string') continue;
 
-            const normalizedFull = normalizeTranscript(rawAlt);
-            if (!normalizedFull) continue;
+            const normAlt = normalizeTranscript(rawAlt);
+            if (!normAlt) continue;
 
-            // If recognition revised the text shorter than prevConsumed, reset offset safely
-            const safeOffset = prevConsumed <= normalizedFull.length ? prevConsumed : 0;
-            const unconsumedTail = normalizedFull.slice(safeOffset).trim();
-            if (!unconsumedTail) continue;
+            const altWords = normAlt.split(' ');
+            const safeAltOffset = Math.min(consumedWords, altWords.length);
+            const altTailWords = altWords.slice(safeAltOffset);
+            const altTail = altTailWords.join(' ').trim();
+            if (!altTail) continue;
 
-            const candidate = findBestCommand(unconsumedTail, handlersRef.current);
-            if (candidate && (isFinal || candidate.allowInterim)) {
-              bestMatch = candidate;
-              matchedTailLen = normalizedFull.length;
-              break;
+            const candidate = findBestCommand(altTail, altTailWords.length, handlersRef.current);
+            if (!candidate) continue;
+
+            // Single-word / standalone commands NEVER fire on interim and NEVER fire inside long narration!
+            if (candidate.standaloneOnly && (!isFinal || altTailWords.length > 2)) {
+              continue;
             }
+            if (!isFinal && !candidate.allowInterim) {
+              continue;
+            }
+
+            bestMatch = candidate;
+            break;
           }
 
           if (bestMatch) {
-            const now = Date.now();
-            const isSameRecent =
-              lastActionRef.current.key === bestMatch.actionKey &&
-              now - lastActionRef.current.time < 1100;
-            const isTooRapidAny = now - lastActionRef.current.time < 220;
-
-            if (!isSameRecent && !isTooRapidAny) {
-              consumedOffsetsRef.current.set(i, matchedTailLen);
-              lastActionRef.current = { key: bestMatch.actionKey, time: now };
-              bestMatch.execute();
-              showFeedback(bestMatch.matchedText, true, bestMatch.actionLabel);
+            if (isFinal) {
+              executeMatchedCommand(i, bestMatch, primaryWords.length, true);
+            } else {
+              // Brief 230ms stability debounce on interim so multi-word prefixes like
+              // "modo tv" inside "sair do modo tv" NEVER fire prematurely!
+              const capturedMatch = bestMatch;
+              const capturedSlot = i;
+              const capturedWordCount = primaryWords.length;
+              clearInterimDebounce();
+              interimDebounceTimerRef.current = setTimeout(() => {
+                interimDebounceTimerRef.current = null;
+                if (myToken !== sessionTokenRef.current || !isListeningRef.current) return;
+                const latestState = slotStatesRef.current.get(capturedSlot);
+                if (latestState?.finalized) return;
+                executeMatchedCommand(capturedSlot, capturedMatch, capturedWordCount, false);
+              }, 230);
             }
           } else if (isFinal) {
-            const primaryNorm = normalizeTranscript(result[0]?.transcript || '');
-            const safeOffset = prevConsumed <= primaryNorm.length ? prevConsumed : 0;
-            const tail = primaryNorm.slice(safeOffset).trim();
-            consumedOffsetsRef.current.set(i, primaryNorm.length);
-            if (tail) {
-              showFeedback(tail, false);
+            clearInterimDebounce();
+            slotStatesRef.current.set(i, {
+              consumedWordCount: primaryWords.length,
+              lastActionKey: prevState?.lastActionKey || '',
+              finalized: true,
+            });
+            // Don't spam "Ouvido: ..." for long TTS narrator sentences heard by the mic
+            const ttsPlaying = Boolean(handlersRef.current.context?.isTTSPlaying);
+            if (primaryTail && (!ttsPlaying || primaryTailWords.length <= 5)) {
+              showFeedback(primaryTail, false);
             }
           }
         }
@@ -369,6 +496,7 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
       recognition.start();
     } catch (e) {
       console.warn('Voice recognition start failed, scheduling retry:', e);
+      isStartingRef.current = false;
       isServiceRunningRef.current = false;
       recognitionRef.current = null;
       if (isListeningRef.current) {
@@ -376,59 +504,88 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
         restartTimerRef.current = setTimeout(() => {
           restartTimerRef.current = null;
           if (isListeningRef.current) startRecognition();
-        }, 600);
+        }, 500);
       }
     }
-  }, [clearRestartTimer, showFeedback]);
+  }, [clearInterimDebounce, clearRestartTimer, showFeedback, teardownInstance]);
 
-  // Robustness listeners: watchdog, visibility change, and NON-DESTRUCTIVE fullscreen check
+  /**
+   * Cleanly recycles the SpeechRecognition pipeline.
+   * Critical on Chrome after fullscreen transitions (TV Mode enter/exit), where Chrome
+   * frequently freezes the active mic audio stream silently without firing onend!
+   */
+  const recycleRecognition = useCallback(
+    (delayMs = 220) => {
+      if (!isListeningRef.current) return;
+      sessionTokenRef.current++;
+      clearRestartTimer();
+      teardownInstance();
+      setMicStatus('reconnecting');
+      setInterimTranscript('');
+
+      restartTimerRef.current = setTimeout(() => {
+        restartTimerRef.current = null;
+        if (isListeningRef.current) {
+          startRecognition();
+        }
+      }, delayMs);
+    },
+    [clearRestartTimer, startRecognition, teardownInstance]
+  );
+
+  // Robustness listeners: zombie-mic watchdog, visibility change, and fullscreen transition recovery
   useEffect(() => {
     const watchdogInterval = setInterval(() => {
-      if (
-        isListeningRef.current &&
-        !isServiceRunningRef.current &&
-        !restartTimerRef.current &&
-        document.visibilityState === 'visible'
-      ) {
+      if (!isListeningRef.current || document.visibilityState !== 'visible') return;
+      const now = Date.now();
+
+      // 1. Not running and no restart pending -> start immediately
+      if (!isServiceRunningRef.current && !isStartingRef.current && !restartTimerRef.current) {
         startRecognition();
+        return;
+      }
+
+      // 2. Stuck in starting state for > 4s -> force recycle
+      if (isStartingRef.current && now - startRequestedAtRef.current > 4000) {
+        recycleRecognition(200);
+        return;
+      }
+
+      // 3. Chrome silent ~55s idle timeout protection: recycle cleanly if completely idle > 50s
+      if (
+        isServiceRunningRef.current &&
+        !interimDebounceTimerRef.current &&
+        now - lastLiveSignalAtRef.current > 50000
+      ) {
+        recycleRecognition(180);
       }
     }, 1800);
 
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible' && isListeningRef.current && !isServiceRunningRef.current) {
-        clearRestartTimer();
-        restartTimerRef.current = setTimeout(() => {
-          restartTimerRef.current = null;
-          if (isListeningRef.current && !isServiceRunningRef.current) {
-            startRecognition();
-          }
-        }, 300);
+      if (document.visibilityState === 'visible' && isListeningRef.current) {
+        recycleRecognition(250);
       }
     };
 
-    // IMPORTANT: Never forcefully kill an active mic on fullscreenchange!
-    // Only revive it if the browser itself dropped the mic during the fullscreen transition.
+    // Chrome frequently freezes webkitSpeechRecognition silently when entering/exiting fullscreen (TV Mode).
+    // Always perform a clean, gentle recycle 380ms after the fullscreen transition finishes!
     const handleFullScreenChange = () => {
       if (isListeningRef.current) {
-        clearRestartTimer();
-        restartTimerRef.current = setTimeout(() => {
-          restartTimerRef.current = null;
-          if (isListeningRef.current && !isServiceRunningRef.current) {
-            startRecognition();
-          }
-        }, 450);
+        recycleRecognition(380);
       }
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
     document.addEventListener('fullscreenchange', handleFullScreenChange);
+    document.addEventListener('webkitfullscreenchange', handleFullScreenChange);
 
     return () => {
       clearInterval(watchdogInterval);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       document.removeEventListener('fullscreenchange', handleFullScreenChange);
+      document.removeEventListener('webkitfullscreenchange', handleFullScreenChange);
     };
-  }, [startRecognition, clearRestartTimer]);
+  }, [startRecognition, recycleRecognition]);
 
   const toggleListening = useCallback(() => {
     if (isListeningRef.current) {
@@ -458,20 +615,24 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
     isListening,
     micStatus,
     toggleListening,
+    restartListening: () => recycleRecognition(150),
     lastCommand,
     lastFeedback,
+    interimTranscript,
   };
 }
 
 // ============================================================================
-// POSITION-AWARE, OVERLAP-SAFE COMMAND PARSER
-// Collects ALL matching commands in the unconsumed text and picks the MOST RECENT
-// (latest end position) and MOST SPECIFIC (longest phrase, e.g. "sair do modo tv"
-// always beats "modo tv" covering the same ending!).
+// POSITION-AWARE, OVERLAP-SAFE, CONTEXT-AWARE COMMAND PARSER
 // ============================================================================
-function findBestCommand(t: string, h: VoiceCommandHandlers): ScoredMatch | null {
+function findBestCommand(
+  t: string,
+  wordCount: number,
+  h: VoiceCommandHandlers
+): ScoredMatch | null {
   if (!t) return null;
 
+  const ctx = h.context || {};
   const candidates: ScoredMatch[] = [];
 
   const addPhrases = (
@@ -480,10 +641,14 @@ function findBestCommand(t: string, h: VoiceCommandHandlers): ScoredMatch | null
     actionLabel: string,
     execute: () => void,
     priority = 10,
-    allowInterim = true
+    options?: { allowInterim?: boolean; standaloneOnly?: boolean }
   ) => {
     const padded = ` ${t} `;
     for (const p of phrases) {
+      const isSingleWord = !p.includes(' ');
+      const standaloneOnly = options?.standaloneOnly ?? isSingleWord;
+      const allowInterim = options?.allowInterim ?? !standaloneOnly;
+
       const needle = ` ${p} `;
       let searchFrom = 0;
       let idx = padded.indexOf(needle, searchFrom);
@@ -494,6 +659,7 @@ function findBestCommand(t: string, h: VoiceCommandHandlers): ScoredMatch | null
           actionKey,
           actionLabel,
           allowInterim,
+          standaloneOnly,
           start,
           end,
           length: p.length,
@@ -513,18 +679,22 @@ function findBestCommand(t: string, h: VoiceCommandHandlers): ScoredMatch | null
     actionLabel: string,
     execute: () => void,
     priority = 15,
-    allowInterim = true
+    options?: { allowInterim?: boolean; standaloneOnly?: boolean }
   ) => {
     const gRegex = new RegExp(regex.source, regex.flags.includes('g') ? regex.flags : `${regex.flags}g`);
     let m: RegExpExecArray | null;
     while ((m = gRegex.exec(t)) !== null) {
       const matchedText = m[0].trim();
+      const isSingleWord = !matchedText.includes(' ');
+      const standaloneOnly = options?.standaloneOnly ?? isSingleWord;
+      const allowInterim = options?.allowInterim ?? !standaloneOnly;
       const start = m.index;
       const end = start + m[0].length;
       candidates.push({
         actionKey,
         actionLabel,
         allowInterim,
+        standaloneOnly,
         start,
         end,
         length: matchedText.length,
@@ -544,7 +714,9 @@ function findBestCommand(t: string, h: VoiceCommandHandlers): ScoredMatch | null
       () => h.onSetSleepTimer?.(null),
       20
     );
-    const timerMatch = t.match(/(?:temporizador|dormir|sono|desligar em|pausar em)\s+(?:de\s+|em\s+|para\s+)?(.+?)(?:\s+minutos?|\s+min)?$/);
+    const timerMatch = t.match(
+      /(?:temporizador|dormir|sono|desligar em|pausar em)\s+(?:de\s+|em\s+|para\s+)?(.+?)(?:\s+minutos?|\s+min)?$/
+    );
     if (timerMatch) {
       const mins = parseSpokenPortugueseNumber(timerMatch[1]);
       if (mins && mins >= 1 && mins <= 240) {
@@ -552,6 +724,7 @@ function findBestCommand(t: string, h: VoiceCommandHandlers): ScoredMatch | null
           actionKey: `sleep-${mins}`,
           actionLabel: `Temporizador: ${mins} min`,
           allowInterim: false,
+          standaloneOnly: false,
           start: timerMatch.index || 0,
           end: t.length,
           length: timerMatch[0].length,
@@ -574,6 +747,7 @@ function findBestCommand(t: string, h: VoiceCommandHandlers): ScoredMatch | null
         actionKey: `goto-${pageNum}`,
         actionLabel: `Ir para pág. ${pageNum}`,
         allowInterim: false,
+        standaloneOnly: false,
         start: pageJumpMatch.index || 0,
         end: t.length,
         length: pageJumpMatch[0].length,
@@ -584,26 +758,38 @@ function findBestCommand(t: string, h: VoiceCommandHandlers): ScoredMatch | null
     }
   }
 
-  // --- 3. TV / PROJECTION MODE (Self-contained regexes, zero cross-contamination) ---
+  // --- 3. TV / PROJECTION MODE (Self-contained regexes, exit ALWAYS beats enter when overlapping) ---
   if (h.onExitTVMode) {
     addRegex(
-      /\b(?:sair|sai|saia|desativar|desativa|desligar|desliga|fechar|fecha|tirar|tira|cancelar|cancela|encerrar|encerra|finalizar|remover)\s+(?:do\s+|da\s+|o\s+|a\s+)?(?:modo\s+)?(?:tv|projecao|cinema)\b/,
+      /\b(?:sair|sai|saia|desativar|desativa|desligar|desliga|fechar|fecha|tirar|tira|cancelar|cancela|encerrar|encerra|finalizar|remover)\s+(?:do\s+|da\s+|de\s+|o\s+|a\s+)?(?:modo\s+)?(?:tv|projecao|cinema)\b/,
+      'tv-exit',
+      'Sair do Modo TV',
+      () => h.onExitTVMode?.(),
+      35
+    );
+    addPhrases(
+      [
+        'modo normal',
+        'leitura normal',
+        'tela normal',
+        'voltar ao normal',
+        'voltar pro normal',
+        'voltar para o normal',
+        'voltar ao modo normal',
+        'voltar para o modo normal',
+        'sair do modo',
+        'fechar modo',
+        'desativar modo',
+      ],
       'tv-exit',
       'Sair do Modo TV',
       () => h.onExitTVMode?.(),
       30
     );
-    addPhrases(
-      ['modo normal', 'leitura normal', 'voltar ao normal', 'sair do modo'],
-      'tv-exit',
-      'Sair do Modo TV',
-      () => h.onExitTVMode?.(),
-      22
-    );
   }
   if (h.onEnterTVMode) {
     addRegex(
-      /\b(?:entrar\s+(?:no\s+)?|ativar\s+(?:o\s+)?|ligar\s+(?:o\s+)?|abrir\s+(?:o\s+)?|colocar\s+(?:no\s+|na\s+)?|jogar\s+(?:na\s+)?|exibir\s+(?:na\s+)?)?(?:modo\s+tv|modo\s+projecao|modo\s+cinema|projetar\s+na\s+tv|projecao\s+na\s+tv|tela\s+da\s+tv|ativar\s+tv|ligar\s+tv|ativar\s+projecao|projetar)\b/,
+      /\b(?:entrar\s+(?:no\s+|na\s+)?|ativar\s+(?:o\s+|a\s+)?|ligar\s+(?:o\s+|a\s+)?|abrir\s+(?:o\s+|a\s+)?|colocar\s+(?:no\s+|na\s+|em\s+)?|jogar\s+(?:na\s+|no\s+)?|exibir\s+(?:na\s+|no\s+)?)?(?:modo\s+tv|modo\s+projecao|modo\s+cinema|projetar\s+na\s+tv|projecao\s+na\s+tv|tela\s+da\s+tv|ativar\s+tv|ligar\s+tv|ativar\s+projecao)\b/,
       'tv-enter',
       'Ativar Modo TV',
       () => h.onEnterTVMode?.(),
@@ -611,23 +797,23 @@ function findBestCommand(t: string, h: VoiceCommandHandlers): ScoredMatch | null
     );
   }
 
-  // --- 4. FULLSCREEN & SCREEN FIT (Self-contained regexes, exit always outranks enter when overlapping) ---
+  // --- 4. FULLSCREEN & SCREEN FIT ---
   addRegex(
-    /\b(?:sair|sai|saia|desativar|desativa|fechar|fecha|tirar|tira|cancelar|encerrar)\s+(?:da\s+|de\s+|do\s+|a\s+)?(?:modo\s+)?(?:tela\s+cheia|tela\s+inteira|fullscreen|tela)\b/,
+    /\b(?:sair|sai|saia|desativar|desativa|desligar|desliga|fechar|fecha|tirar|tira|cancelar|encerrar)\s+(?:da\s+|de\s+|do\s+|a\s+|o\s+)?(?:modo\s+)?(?:tela\s+cheia|tela\s+inteira|fullscreen)\b/,
     'fs-exit',
     'Sair de tela cheia',
     () => h.onExitFullScreen(),
-    28
+    34
   );
   addPhrases(
-    ['janela normal', 'minimizar tela', 'restaurar janela'],
+    ['janela normal', 'minimizar tela', 'restaurar janela', 'diminuir tela'],
     'fs-exit',
     'Sair de tela cheia',
     () => h.onExitFullScreen(),
-    22
+    26
   );
   addRegex(
-    /\b(?:entrar\s+(?:em\s+|na\s+)?|ativar\s+(?:a\s+|o\s+)?|abrir\s+(?:em\s+)?|colocar\s+(?:em\s+)?)?(?:modo\s+)?(?:tela\s+cheia|tela\s+inteira|fullscreen|maximizar\s+tela|ocupar\s+tela)\b/,
+    /\b(?:entrar\s+(?:em\s+|na\s+|no\s+)?|ativar\s+(?:a\s+|o\s+)?|abrir\s+(?:em\s+)?|colocar\s+(?:em\s+|na\s+)?)?(?:modo\s+)?(?:tela\s+cheia|tela\s+inteira|fullscreen|maximizar\s+tela|ocupar\s+tela)\b/,
     'fs-enter',
     'Tela cheia',
     () => h.onFullScreen(),
@@ -640,6 +826,23 @@ function findBestCommand(t: string, h: VoiceCommandHandlers): ScoredMatch | null
     () => h.onFitScreen(),
     18
   );
+
+  // --- 4.5 CONTEXT-AWARE GENERIC EXIT ("sair" / "fechar" when in TV Mode, Fullscreen, or Modal) ---
+  if (h.onContextExit && (ctx.isTVMode || ctx.isFullScreen || ctx.isModalOpen)) {
+    const label = ctx.isModalOpen
+      ? 'Fechar janela'
+      : ctx.isTVMode
+      ? 'Sair do Modo TV'
+      : 'Sair de tela cheia';
+    addPhrases(
+      ['sair', 'sai', 'saia', 'fechar', 'normal'],
+      'context-exit',
+      label,
+      () => h.onContextExit?.(),
+      28,
+      { allowInterim: false, standaloneOnly: true }
+    );
+  }
 
   // --- 5. READING THEMES ---
   if (h.onSetTheme) {
@@ -905,11 +1108,11 @@ function findBestCommand(t: string, h: VoiceCommandHandlers): ScoredMatch | null
     22
   );
   addPhrases(
-    ['pausar leitura', 'pausar', 'pausa', 'dar pausa', 'parar', 'interromper', 'silenciar', 'silencio', 'pause', 'stop', 'espera', 'aguarda'],
+    ['pausar leitura', 'dar pausa', 'pausar', 'pausa', 'parar', 'interromper', 'silenciar', 'silencio', 'pause', 'stop'],
     'tts-pause',
     'Pausar',
     () => h.onPause(),
-    14
+    15
   );
   addPhrases(
     ['continuar leitura', 'iniciar leitura', 'retomar leitura', 'comecar a ler', 'volta a ler', 'voltar a ler', 'ler', 'leia', 'continuar', 'tocar', 'reproduzir', 'iniciar', 'retomar', 'prosseguir', 'comecar', 'play'],
@@ -921,7 +1124,7 @@ function findBestCommand(t: string, h: VoiceCommandHandlers): ScoredMatch | null
 
   // --- 14. PAGE / CHAPTER NAVIGATION ---
   addPhrases(
-    ['proxima pagina', 'avancar pagina', 'pagina seguinte', 'virar pagina', 'virar a pagina', 'passar pagina', 'passa a pagina', 'proximo capitulo', 'avancar capitulo', 'ir para frente', 'vai pra frente', 'proxima', 'proximo', 'avancar', 'seguir'],
+    ['proxima pagina', 'avancar pagina', 'pagina seguinte', 'virar pagina', 'virar a pagina', 'passar pagina', 'passa a pagina', 'proximo capitulo', 'avancar capitulo', 'ir para frente', 'vai pra frente', 'proxima', 'proximo', 'avancar'],
     'page-next',
     'Próxima página',
     () => h.onNextPage(),
@@ -937,14 +1140,18 @@ function findBestCommand(t: string, h: VoiceCommandHandlers): ScoredMatch | null
 
   if (candidates.length === 0) return null;
 
-  // Sort to pick the LATEST command spoken in the transcript;
+  // Filter out standalone-only single-word matches when the utterance has > 2 words
+  const valid = candidates.filter((c) => !c.standaloneOnly || wordCount <= 2);
+  if (valid.length === 0) return null;
+
+  // Pick the LATEST command spoken in the transcript;
   // when two commands end at the same position (e.g. "sair do modo tv" vs "modo tv"),
   // prefer the LONGER (more specific) phrase, then higher priority.
-  candidates.sort((a, b) => {
+  valid.sort((a, b) => {
     if (b.end !== a.end) return b.end - a.end;
     if (b.length !== a.length) return b.length - a.length;
     return b.priority - a.priority;
   });
 
-  return candidates[0];
+  return valid[0];
 }

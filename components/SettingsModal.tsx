@@ -442,7 +442,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const voiceCommandsList = [
     { cat: 'Projeção & TV', cmd: 'Modo TV / Modo projeção', desc: 'Ativa projeção limpa na TV com seu mix de ajustes (Alt+T).' },
-    { cat: 'Projeção & TV', cmd: 'Sair do modo TV', desc: 'Encerra a projeção e restaura sua configuração anterior (Esc).' },
+    { cat: 'Projeção & TV', cmd: 'Sair do modo TV / Modo normal / Sair', desc: 'Encerra a projeção e tela cheia, restaurando sua configuração anterior (Esc).' },
     { cat: 'Leitura', cmd: 'Ler / Continuar / Tocar', desc: 'Inicia ou retoma a narração (Espaço ou Alt+K).' },
     { cat: 'Leitura', cmd: 'Pausar / Parar leitura', desc: 'Pausa ou interrompe a narração (Esc).' },
     { cat: 'Parágrafos', cmd: 'Próximo parágrafo / Parágrafo anterior', desc: 'Salta entre parágrafos na página atual (← / →).' },

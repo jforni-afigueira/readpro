@@ -1,6 +1,6 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { 
-  Upload, BookOpen, CheckCircle2, Clock, Tv, Settings, LogOut, Sun, Coffee, Moon, Sparkles, Maximize, X
+  Upload, BookOpen, CheckCircle2, Clock, Tv, Settings, LogOut, Sun, Coffee, Moon, Sparkles, Maximize, X, RotateCw, MicOff
 } from 'lucide-react';
 import { PDFViewer } from './components/PDFViewer';
 import { EpubViewer } from './components/EpubViewer';
@@ -525,6 +525,7 @@ const App: React.FC = () => {
     }
 
     // Always exit fullscreen too when leaving TV mode or when user says "voltar ao normal"
+    const inF11 = isBrowserF11Fullscreen();
     const exitedFs = exitFullscreenSafe();
 
     if (wasInTV) {
@@ -537,7 +538,11 @@ const App: React.FC = () => {
         setTheme(snap.theme);
         preTvSnapshotRef.current = null;
       }
-      showToast('Modo TV desativado — configurações restauradas.');
+      if (inF11) {
+        showToast('Modo TV desativado — pressione F11 para sair da tela cheia do navegador.', 3800);
+      } else {
+        showToast('Modo TV desativado — configurações restauradas.');
+      }
     } else if (exitedFs) {
       showToast('Tela cheia desativada.');
     }
@@ -593,7 +598,7 @@ const App: React.FC = () => {
     }
 
     flashTVOverlay();
-    showToast('Modo TV ativado — pressione Esc ou diga "Sair do modo TV" para voltar.', 2800);
+    showToast('Modo TV ativado — pressione Esc ou diga "Sair" / "Sair do modo TV".', 3000);
   }, [fontSizeScale, scale, removeEpubBackground, isFooterCollapsed, theme, format, requestFullscreenSafe, flashTVOverlay, showToast]);
 
   const handleQuickToggleTVMode = useCallback(() => {
@@ -736,7 +741,33 @@ const App: React.FC = () => {
   ]);
 
   // --- Voice Command Integration ---
-  const { isListening, micStatus, toggleListening, lastFeedback } = useVoiceCommands({
+  const {
+    isListening,
+    micStatus,
+    toggleListening,
+    restartListening,
+    lastFeedback,
+    interimTranscript,
+  } = useVoiceCommands({
+    context: {
+      isTVMode,
+      isFullScreen,
+      isModalOpen: isSettingsOpen || isBookmarksOpen || isHistoryOpen,
+      isTTSPlaying: tts.state.isPlaying && !tts.state.isPaused,
+    },
+    onContextExit: () => {
+      if (isSettingsOpen) {
+        setIsSettingsOpen(false);
+      } else if (isBookmarksOpen) {
+        setIsBookmarksOpen(false);
+      } else if (isHistoryOpen) {
+        setIsHistoryOpen(false);
+      } else if (isTVModeRef.current) {
+        exitTVMode();
+      } else if (document.fullscreenElement || (document as any).webkitFullscreenElement) {
+        exitFullscreenSafe();
+      }
+    },
     onPause: () => { if (tts.state.isPlaying && !tts.state.isPaused) tts.pause(); },
     onResume: () => { 
       if (tts.state.isPaused) {
@@ -1249,14 +1280,14 @@ const App: React.FC = () => {
           </div>
         )}
 
-        {/* Live Voice Status & Command Feedback Pill */}
+        {/* Live Voice Status & Command Feedback Pill (always visible, including in TV Mode / Fullscreen) */}
         {isListening && (
-          <div className="fixed top-4 left-4 z-50 flex items-center gap-2 pointer-events-none">
+          <div className="fixed top-4 left-4 z-[75] flex items-center gap-1.5 no-double-click">
             <div
-              className={`px-3 py-1.5 rounded-full text-xs shadow-xl border backdrop-blur-md flex items-center gap-2 transition-all ${
+              className={`px-3 py-1.5 rounded-full text-xs shadow-xl border backdrop-blur-md flex items-center gap-2 transition-all max-w-[82vw] sm:max-w-md ${
                 lastFeedback?.matched
-                  ? 'bg-emerald-950/90 border-emerald-500/50 text-emerald-200'
-                  : 'bg-[#11131a]/85 border-white/15 text-stone-200'
+                  ? 'bg-emerald-950/92 border-emerald-500/50 text-emerald-200'
+                  : 'bg-[#11131a]/88 border-white/15 text-stone-200'
               }`}
             >
               <span
@@ -1268,20 +1299,44 @@ const App: React.FC = () => {
                     : 'bg-rose-400'
                 }`}
               />
-              {lastFeedback ? (
-                lastFeedback.matched ? (
-                  <span>
-                    <strong className="text-emerald-300">{lastFeedback.actionLabel}</strong>
-                    <span className="opacity-70 ml-1.5">("{lastFeedback.transcript}")</span>
-                  </span>
+              <div className="min-w-0 truncate">
+                {interimTranscript ? (
+                  <span className="text-amber-300/95 italic">Ouvindo: "{interimTranscript}"</span>
+                ) : lastFeedback ? (
+                  lastFeedback.matched ? (
+                    <span>
+                      <strong className="text-emerald-300">{lastFeedback.actionLabel}</strong>
+                      <span className="opacity-70 ml-1.5">("{lastFeedback.transcript}")</span>
+                    </span>
+                  ) : (
+                    <span className="opacity-80">Ouvido: "{lastFeedback.transcript}"</span>
+                  )
                 ) : (
-                  <span className="opacity-80">Ouvido: "{lastFeedback.transcript}"</span>
-                )
-              ) : (
-                <span className="opacity-85">
-                  {micStatus === 'reconnecting' ? 'Reconectando microfone...' : 'Voz ativa — aguardando comando'}
-                </span>
-              )}
+                  <span className="opacity-85">
+                    {micStatus === 'reconnecting' ? 'Reconectando microfone...' : 'Voz ativa — aguardando comando'}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-0.5 ml-1 pl-1.5 border-l border-white/15 shrink-0">
+                <button
+                  type="button"
+                  onClick={restartListening}
+                  className="p-1 rounded-full hover:bg-white/15 text-stone-300 hover:text-white transition"
+                  title="Reconectar microfone"
+                  aria-label="Reconectar microfone"
+                >
+                  <RotateCw size={12} />
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleListening}
+                  className="p-1 rounded-full hover:bg-rose-500/25 text-stone-300 hover:text-rose-300 transition"
+                  title="Desativar comandos de voz"
+                  aria-label="Desativar comandos de voz"
+                >
+                  <MicOff size={12} />
+                </button>
+              </div>
             </div>
           </div>
         )}
