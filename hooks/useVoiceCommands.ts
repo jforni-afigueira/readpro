@@ -1163,41 +1163,41 @@ function findBestCommand(
     );
   }
 
-  // --- 10. FONT SIZE & ZOOM ---
+  // --- 10. FONT SIZE & ZOOM (Unified: Aumentar/Diminuir Zoom ou Fonte, Ctrl+/Ctrl-) ---
   if (h.onIncreaseFontSize) {
     addRegex(
-      /\b(?:(?:aumentar?|ampliar?|subir?|sobe)\s+(?:a\s+|o\s+)?(?:fonte|letra|texto)|(?:letra|fonte|texto)\s+(?:maior|grande))\b/,
+      /\b(?:(?:aumentar?|ampliar?|subir?|sobe|mais)\s+(?:a\s+|o\s+)?(?:fonte|letra|texto)|(?:letra|fonte|texto)\s+(?:maior|grande))\b/,
       'font-up',
-      'Aumentar fonte',
+      'Aumentar fonte / zoom (Ctrl+)',
       () => h.onIncreaseFontSize?.(),
       20
     );
   }
   if (h.onDecreaseFontSize) {
     addRegex(
-      /\b(?:(?:diminuir?|reduzir?|abaixar?|baixar?)\s+(?:a\s+|o\s+)?(?:fonte|letra|texto)|(?:letra|fonte|texto)\s+(?:menor|pequena|pequeno))\b/,
+      /\b(?:(?:diminuir?|reduzir?|abaixar?|baixar?|menos)\s+(?:a\s+|o\s+)?(?:fonte|letra|texto)|(?:letra|fonte|texto)\s+(?:menor|pequena|pequeno))\b/,
       'font-down',
-      'Diminuir fonte',
+      'Diminuir fonte / zoom (Ctrl-)',
       () => h.onDecreaseFontSize?.(),
       20
     );
   }
   addRegex(
-    /\b(?:(?:aumentar?|dar?|subir?|sobe|mais)\s+(?:o\s+)?zoom|zoom\s+in)\b/,
+    /\b(?:(?:aumentar?|dar?|subir?|sobe|mais)\s+(?:o\s+)?zoom|zoom\s+in|(?:control|ctrl)\s+mais)\b/,
     'zoom-in',
-    'Aumentar zoom',
+    'Aumentar zoom / fonte (Ctrl+)',
     () => h.onZoomIn(),
-    19
+    20
   );
-  addPhrases(['aproximar', 'aproxima', 'ampliar', 'amplia'], 'zoom-in', 'Aumentar zoom', () => h.onZoomIn(), 15);
+  addPhrases(['aproximar', 'aproxima', 'ampliar', 'amplia'], 'zoom-in', 'Aumentar zoom / fonte (Ctrl+)', () => h.onZoomIn(), 15);
   addRegex(
-    /\b(?:(?:diminuir?|reduzir?|tirar?|abaixar?|baixar?|menos)\s+(?:o\s+)?zoom|zoom\s+out)\b/,
+    /\b(?:(?:diminuir?|reduzir?|tirar?|abaixar?|baixar?|menos)\s+(?:o\s+)?zoom|zoom\s+out|(?:control|ctrl)\s+menos)\b/,
     'zoom-out',
-    'Diminuir zoom',
+    'Diminuir zoom / fonte (Ctrl-)',
     () => h.onZoomOut(),
-    19
+    20
   );
-  addPhrases(['afastar', 'afasta'], 'zoom-out', 'Diminuir zoom', () => h.onZoomOut(), 15);
+  addPhrases(['afastar', 'afasta'], 'zoom-out', 'Diminuir zoom / fonte (Ctrl-)', () => h.onZoomOut(), 15);
 
   // --- 11. SPEED CONTROLS ---
   addRegex(

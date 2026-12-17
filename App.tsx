@@ -438,6 +438,55 @@ const App: React.FC = () => {
   const handleFitScreen = useCallback(() => {
     setScale(computeFitScale(pdfBaseWidthRef.current));
   }, [computeFitScale]);
+
+  // Unified Smart Zoom / Font Size (works identically for voice commands AND Ctrl+ / Ctrl- / Ctrl+0)
+  const handleSmartZoomIn = useCallback(() => {
+    if (format === 'epub') {
+      setFontSizeScale(prev => {
+        const next = Math.min(3.5, Math.round((prev + 0.15) * 100) / 100);
+        try {
+          localStorage.setItem('leitor_font_size_scale', next.toString());
+        } catch {}
+        showToast(`Fonte: ${Math.round(next * 100)}%`, 1800);
+        return next;
+      });
+    } else {
+      setScale(prev => {
+        const next = Math.min(4.0, Number((prev + 0.2).toFixed(2)));
+        showToast(`Zoom: ${Math.round(next * 100)}%`, 1800);
+        return next;
+      });
+    }
+  }, [format, showToast]);
+
+  const handleSmartZoomOut = useCallback(() => {
+    if (format === 'epub') {
+      setFontSizeScale(prev => {
+        const next = Math.max(0.75, Math.round((prev - 0.15) * 100) / 100);
+        try {
+          localStorage.setItem('leitor_font_size_scale', next.toString());
+        } catch {}
+        showToast(`Fonte: ${Math.round(next * 100)}%`, 1800);
+        return next;
+      });
+    } else {
+      setScale(prev => {
+        const next = Math.max(0.5, Number((prev - 0.2).toFixed(2)));
+        showToast(`Zoom: ${Math.round(next * 100)}%`, 1800);
+        return next;
+      });
+    }
+  }, [format, showToast]);
+
+  const handleSmartZoomReset = useCallback(() => {
+    if (format === 'epub') {
+      handleFontSizeScaleChange(1.0);
+      showToast('Fonte: 100%', 1800);
+    } else {
+      handleFitScreen();
+      showToast('Zoom ajustado à tela', 1800);
+    }
+  }, [format, handleFontSizeScaleChange, handleFitScreen, showToast]);
   
   const isBrowserF11Fullscreen = () =>
     !document.fullscreenElement &&
@@ -654,6 +703,24 @@ const App: React.FC = () => {
         return;
       }
 
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && file) {
+        if (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd') {
+          e.preventDefault();
+          handleSmartZoomIn();
+          return;
+        }
+        if (e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract') {
+          e.preventDefault();
+          handleSmartZoomOut();
+          return;
+        }
+        if (e.key === '0' || e.code === 'Numpad0') {
+          e.preventDefault();
+          handleSmartZoomReset();
+          return;
+        }
+      }
+
       if (e.altKey && (e.key === 'm' || e.key === 'M')) {
         e.preventDefault();
         toggleCurrentPageBookmark(getCurrentPageSnippet());
@@ -738,6 +805,9 @@ const App: React.FC = () => {
     isTVMode,
     handleQuickToggleTVMode,
     exitTVMode,
+    handleSmartZoomIn,
+    handleSmartZoomOut,
+    handleSmartZoomReset,
   ]);
 
   // --- Voice Command Integration ---
@@ -786,10 +856,10 @@ const App: React.FC = () => {
     onNextParagraph: () => tts.skipParagraph('next'),
     onPrevParagraph: () => tts.skipParagraph('prev'),
 
-    // Theme, Background & Font Size Voice Commands
+    // Theme, Background & Font Size Voice Commands (unified with Smart Zoom for PDF & EPUB)
     onSetTheme: (t) => handleThemeChange(t),
-    onIncreaseFontSize: () => handleFontSizeScaleChange(fontSizeScale + 0.15),
-    onDecreaseFontSize: () => handleFontSizeScaleChange(fontSizeScale - 0.15),
+    onIncreaseFontSize: handleSmartZoomIn,
+    onDecreaseFontSize: handleSmartZoomOut,
     onToggleRemoveBackground: (force) => {
       setRemoveEpubBackground(prev => {
         const next = typeof force === 'boolean' ? force : !prev;
@@ -811,22 +881,10 @@ const App: React.FC = () => {
       showToast(`Velocidade: ${next}x`, 2000);
     },
     
-    // Smart View Commands (adapts automatically to PDF zoom vs EPUB font size)
-    onZoomIn: () => {
-      if (format === 'epub') {
-        handleFontSizeScaleChange(fontSizeScale + 0.15);
-      } else {
-        handleZoomIn();
-      }
-    },
-    onZoomOut: () => {
-      if (format === 'epub') {
-        handleFontSizeScaleChange(fontSizeScale - 0.15);
-      } else {
-        handleZoomOut();
-      }
-    },
-    onFitScreen: handleFitScreen,
+    // Smart View Commands (same behavior as Ctrl+ / Ctrl- for both PDF & EPUB)
+    onZoomIn: handleSmartZoomIn,
+    onZoomOut: handleSmartZoomOut,
+    onFitScreen: handleSmartZoomReset,
     onFullScreen: () => requestFullscreenSafe('fullscreen'),
     onExitFullScreen: () => {
       if (isTVModeRef.current) {
