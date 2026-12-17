@@ -165,6 +165,7 @@ function parseSpokenPortugueseNumber(phrase: string): number | null {
 export function useVoiceCommands(handlers: VoiceCommandHandlers) {
   const [isListening, setIsListening] = useState(false);
   const [micStatus, setMicStatus] = useState<MicStatus>('idle');
+  const [micError, setMicError] = useState<string | null>(null);
   const [lastCommand, setLastCommand] = useState<string | null>(null);
   const [lastFeedback, setLastFeedback] = useState<VoiceFeedback | null>(null);
   const [interimTranscript, setInterimTranscript] = useState<string>('');
@@ -172,13 +173,19 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
   const lastCommandTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const restartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const interimDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const stabilityTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconnectingUiTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const recognitionRef = useRef<any>(null);
   const isListeningRef = useRef(false);
   const isServiceRunningRef = useRef(false);
   const isStartingRef = useRef(false);
   const startRequestedAtRef = useRef<number>(0);
+  const sessionStartedAtRef = useRef<number>(0);
   const lastLiveSignalAtRef = useRef<number>(0);
+  const lastSessionErrorRef = useRef<string | null>(null);
+  const pausedForErrorRef = useRef<boolean>(false);
+  const lastFsRecycleAtRef = useRef<number>(0);
   const handlersRef = useRef(handlers);
   const sessionTokenRef = useRef(0);
 
@@ -199,6 +206,17 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
     if (interimDebounceTimerRef.current) {
       clearTimeout(interimDebounceTimerRef.current);
       interimDebounceTimerRef.current = null;
+    }
+  }, []);
+
+  const clearAuxTimers = useCallback(() => {
+    if (stabilityTimerRef.current) {
+      clearTimeout(stabilityTimerRef.current);
+      stabilityTimerRef.current = null;
+    }
+    if (reconnectingUiTimerRef.current) {
+      clearTimeout(reconnectingUiTimerRef.current);
+      reconnectingUiTimerRef.current = null;
     }
   }, []);
 
@@ -224,6 +242,7 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
 
   const teardownInstance = useCallback(() => {
     clearInterimDebounce();
+    clearAuxTimers();
     isServiceRunningRef.current = false;
     isStartingRef.current = false;
     slotStatesRef.current.clear();
@@ -245,11 +264,15 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
         } catch {}
       }
     }
-  }, [clearInterimDebounce]);
+  }, [clearAuxTimers, clearInterimDebounce]);
 
   const stopRecognition = useCallback(() => {
     sessionTokenRef.current++;
     clearRestartTimer();
+    pausedForErrorRef.current = false;
+    consecutiveErrorsRef.current = 0;
+    lastSessionErrorRef.current = null;
+    setMicError(null);
     setInterimTranscript('');
     teardownInstance();
   }, [clearRestartTimer, teardownInstance]);
@@ -273,7 +296,18 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
     const myToken = ++sessionTokenRef.current;
     isStartingRef.current = true;
     startRequestedAtRef.current = Date.now();
+    sessionStartedAtRef.current = 0;
     lastLiveSignalAtRef.current = Date.now();
+    lastSessionErrorRef.current = null;
+    pausedForErrorRef.current = false;
+
+    // Only flip UI to "reconnecting" if startup actually takes > 1.4s
+    reconnectingUiTimerRef.current = setTimeout(() => {
+      reconnectingUiTimerRef.current = null;
+      if (myToken === sessionTokenRef.current && isListeningRef.current && !isServiceRunningRef.current) {
+        setMicStatus('reconnecting');
+      }
+    }, 1400);
 
     try {
       const recognition = new SpeechRecognition();
@@ -318,11 +352,26 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
 
       recognition.onstart = () => {
         if (myToken !== sessionTokenRef.current) return;
+        if (reconnectingUiTimerRef.current) {
+          clearTimeout(reconnectingUiTimerRef.current);
+          reconnectingUiTimerRef.current = null;
+        }
         isStartingRef.current = false;
         isServiceRunningRef.current = true;
-        consecutiveErrorsRef.current = 0;
+        sessionStartedAtRef.current = Date.now();
         lastLiveSignalAtRef.current = Date.now();
         setMicStatus('listening');
+        setMicError(null);
+
+        // Only reset consecutiveErrors AFTER the session stays stable for 3.5s
+        // (prevents infinite 0.5s connect/drop oscillation when Chrome speech service drops right after start)
+        if (stabilityTimerRef.current) clearTimeout(stabilityTimerRef.current);
+        stabilityTimerRef.current = setTimeout(() => {
+          stabilityTimerRef.current = null;
+          if (myToken === sessionTokenRef.current && isServiceRunningRef.current) {
+            consecutiveErrorsRef.current = 0;
+          }
+        }, 3500);
       };
 
       recognition.onaudiostart = () => {
@@ -338,36 +387,77 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
       recognition.onend = () => {
         if (myToken !== sessionTokenRef.current) return;
         clearInterimDebounce();
+        clearAuxTimers();
         isStartingRef.current = false;
         isServiceRunningRef.current = false;
         recognitionRef.current = null;
         slotStatesRef.current.clear();
         setInterimTranscript('');
 
-        if (isListeningRef.current) {
-          setMicStatus('reconnecting');
-          const backoffMs = Math.min(200 + consecutiveErrorsRef.current * 300, 1800);
+        if (!isListeningRef.current) {
+          setMicStatus('idle');
+          return;
+        }
+
+        const err = lastSessionErrorRef.current;
+        const aliveMs = sessionStartedAtRef.current > 0 ? Date.now() - sessionStartedAtRef.current : 0;
+        const isNormalSilenceCycle =
+          (!err || err === 'no-speech') && aliveMs >= 1600;
+
+        if (isNormalSilenceCycle) {
+          // Seamless background restart after Chrome's normal silence timeout:
+          // keep status steady at 'listening' (zero green/amber flickering!).
+          consecutiveErrorsRef.current = 0;
           clearRestartTimer();
           restartTimerRef.current = setTimeout(() => {
             restartTimerRef.current = null;
             if (isListeningRef.current && myToken === sessionTokenRef.current) {
               startRecognition();
             }
-          }, backoffMs);
-        } else {
-          setMicStatus('idle');
+          }, 350);
+          return;
         }
+
+        // Rapid drop (<1.6s) or real error -> real exponential backoff + circuit breaker
+        consecutiveErrorsRef.current += 1;
+        const errLabel =
+          err === 'network'
+            ? 'Sem conexão com serviço de voz do Chrome'
+            : err === 'audio-capture'
+            ? 'Microfone indisponível ou em uso por outro app'
+            : 'Conexão do microfone instável';
+
+        if (consecutiveErrorsRef.current >= 5) {
+          pausedForErrorRef.current = true;
+          setMicStatus('error');
+          setMicError(`${errLabel} — clique em reconectar`);
+          return;
+        }
+
+        setMicStatus('reconnecting');
+        if (consecutiveErrorsRef.current >= 2) {
+          setMicError(`${errLabel} (${consecutiveErrorsRef.current}/5)`);
+        }
+
+        const backoffSteps = [900, 1800, 3200, 5000];
+        const backoffMs = backoffSteps[Math.min(consecutiveErrorsRef.current - 1, backoffSteps.length - 1)];
+        clearRestartTimer();
+        restartTimerRef.current = setTimeout(() => {
+          restartTimerRef.current = null;
+          if (isListeningRef.current && myToken === sessionTokenRef.current) {
+            startRecognition();
+          }
+        }, backoffMs);
       };
 
       recognition.onerror = (event: any) => {
         if (myToken !== sessionTokenRef.current) return;
-        const err = event?.error;
+        const err = event?.error || 'unknown';
+        lastSessionErrorRef.current = err;
 
-        if (err === 'no-speech' || err === 'aborted') {
+        if (err === 'no-speech') {
           return;
         }
-
-        consecutiveErrorsRef.current += 1;
 
         if (err === 'not-allowed' || err === 'service-not-allowed') {
           isListeningRef.current = false;
@@ -375,7 +465,9 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
           isStartingRef.current = false;
           setIsListening(false);
           setMicStatus('error');
+          setMicError('Permissão do microfone negada no navegador.');
           clearRestartTimer();
+          clearAuxTimers();
           alert('Permissão do microfone negada ou bloqueada. Libere o microfone nas configurações do navegador.');
           return;
         }
@@ -388,6 +480,7 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
       recognition.onresult = (event: any) => {
         if (myToken !== sessionTokenRef.current) return;
         lastLiveSignalAtRef.current = Date.now();
+        consecutiveErrorsRef.current = 0;
 
         const startIdx = typeof event.resultIndex === 'number' ? event.resultIndex : event.results.length - 1;
 
@@ -507,17 +600,18 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
         }, 500);
       }
     }
-  }, [clearInterimDebounce, clearRestartTimer, showFeedback, teardownInstance]);
+  }, [clearAuxTimers, clearInterimDebounce, clearRestartTimer, showFeedback, teardownInstance]);
 
   /**
-   * Cleanly recycles the SpeechRecognition pipeline.
-   * Critical on Chrome after fullscreen transitions (TV Mode enter/exit), where Chrome
-   * frequently freezes the active mic audio stream silently without firing onend!
+   * Cleanly recycles the SpeechRecognition pipeline (manual button or stuck start).
    */
   const recycleRecognition = useCallback(
-    (delayMs = 220) => {
+    (delayMs = 250) => {
       if (!isListeningRef.current) return;
       sessionTokenRef.current++;
+      consecutiveErrorsRef.current = 0;
+      pausedForErrorRef.current = false;
+      setMicError(null);
       clearRestartTimer();
       teardownInstance();
       setMicStatus('reconnecting');
@@ -533,57 +627,70 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
     [clearRestartTimer, startRecognition, teardownInstance]
   );
 
-  // Robustness listeners: zombie-mic watchdog, visibility change, and fullscreen transition recovery
+  // Robustness listeners: stuck-start watchdog, visibility resume, and single-event fullscreen recovery
   useEffect(() => {
     const watchdogInterval = setInterval(() => {
-      if (!isListeningRef.current || document.visibilityState !== 'visible') return;
+      if (!isListeningRef.current || pausedForErrorRef.current || document.visibilityState !== 'visible') {
+        return;
+      }
       const now = Date.now();
 
-      // 1. Not running and no restart pending -> start immediately
+      // 1. Genuinely stopped with no restart scheduled -> start cleanly
       if (!isServiceRunningRef.current && !isStartingRef.current && !restartTimerRef.current) {
         startRecognition();
         return;
       }
 
-      // 2. Stuck in starting state for > 4s -> force recycle
-      if (isStartingRef.current && now - startRequestedAtRef.current > 4000) {
-        recycleRecognition(200);
-        return;
+      // 2. Stuck in starting state for > 5s -> recycle once
+      if (isStartingRef.current && now - startRequestedAtRef.current > 5000) {
+        recycleRecognition(350);
       }
-
-      // 3. Chrome silent ~55s idle timeout protection: recycle cleanly if completely idle > 50s
-      if (
-        isServiceRunningRef.current &&
-        !interimDebounceTimerRef.current &&
-        now - lastLiveSignalAtRef.current > 50000
-      ) {
-        recycleRecognition(180);
-      }
-    }, 1800);
+    }, 2500);
 
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible' && isListeningRef.current) {
-        recycleRecognition(250);
+      if (
+        document.visibilityState === 'visible' &&
+        isListeningRef.current &&
+        !pausedForErrorRef.current &&
+        !isServiceRunningRef.current &&
+        !isStartingRef.current &&
+        !restartTimerRef.current
+      ) {
+        startRecognition();
       }
     };
 
-    // Chrome frequently freezes webkitSpeechRecognition silently when entering/exiting fullscreen (TV Mode).
-    // Always perform a clean, gentle recycle 380ms after the fullscreen transition finishes!
+    // Single deduplicated fullscreen listener: gracefully stop (not abort) so Chrome refreshes
+    // the audio stream cleanly after TV Mode / Fullscreen transitions without throwing 'aborted'.
     const handleFullScreenChange = () => {
-      if (isListeningRef.current) {
-        recycleRecognition(380);
-      }
+      if (!isListeningRef.current || pausedForErrorRef.current) return;
+      const now = Date.now();
+      if (now - lastFsRecycleAtRef.current < 700) return;
+      lastFsRecycleAtRef.current = now;
+
+      setTimeout(() => {
+        if (!isListeningRef.current || pausedForErrorRef.current) return;
+        if (recognitionRef.current && isServiceRunningRef.current) {
+          try {
+            // Treat this intentional graceful stop as a normal cycle (no error backoff!)
+            sessionStartedAtRef.current = Date.now() - 3000;
+            lastSessionErrorRef.current = null;
+            recognitionRef.current.stop?.();
+          } catch {}
+        } else if (!isServiceRunningRef.current && !isStartingRef.current && !restartTimerRef.current) {
+          startRecognition();
+        }
+      }, 450);
     };
 
+    const fsEventName = 'onfullscreenchange' in document ? 'fullscreenchange' : 'webkitfullscreenchange';
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    document.addEventListener('fullscreenchange', handleFullScreenChange);
-    document.addEventListener('webkitfullscreenchange', handleFullScreenChange);
+    document.addEventListener(fsEventName, handleFullScreenChange);
 
     return () => {
       clearInterval(watchdogInterval);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      document.removeEventListener('fullscreenchange', handleFullScreenChange);
-      document.removeEventListener('webkitfullscreenchange', handleFullScreenChange);
+      document.removeEventListener(fsEventName, handleFullScreenChange);
     };
   }, [startRecognition, recycleRecognition]);
 
@@ -592,11 +699,15 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
       isListeningRef.current = false;
       setIsListening(false);
       setMicStatus('idle');
+      setMicError(null);
       stopRecognition();
     } else {
       isListeningRef.current = true;
+      pausedForErrorRef.current = false;
+      consecutiveErrorsRef.current = 0;
+      setMicError(null);
       setIsListening(true);
-      setMicStatus('reconnecting');
+      setMicStatus('listening');
       startRecognition();
     }
   }, [startRecognition, stopRecognition]);
@@ -614,8 +725,9 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
   return {
     isListening,
     micStatus,
+    micError,
     toggleListening,
-    restartListening: () => recycleRecognition(150),
+    restartListening: () => recycleRecognition(200),
     lastCommand,
     lastFeedback,
     interimTranscript,

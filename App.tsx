@@ -744,6 +744,7 @@ const App: React.FC = () => {
   const {
     isListening,
     micStatus,
+    micError,
     toggleListening,
     restartListening,
     lastFeedback,
@@ -1311,6 +1312,8 @@ const App: React.FC = () => {
                   ) : (
                     <span className="opacity-80">Ouvido: "{lastFeedback.transcript}"</span>
                   )
+                ) : micError ? (
+                  <span className="text-amber-300">{micError}</span>
                 ) : (
                   <span className="opacity-85">
                     {micStatus === 'reconnecting' ? 'Reconectando microfone...' : 'Voz ativa — aguardando comando'}
