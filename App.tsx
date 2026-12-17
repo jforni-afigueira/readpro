@@ -990,6 +990,12 @@ const App: React.FC = () => {
         onResetTvConfig={handleResetTvConfig}
         onActivateTVMode={() => activateTVMode()}
         onExitTVMode={exitTVMode}
+        isListening={isListening}
+        micStatus={micStatus}
+        micError={micError}
+        interimTranscript={interimTranscript}
+        lastVoiceFeedback={lastFeedback}
+        onToggleListening={toggleListening}
       />
 
       {/* One-Click Fullscreen Prompt when Fullscreen/TV Mode was triggered via voice (browser user-gesture policy) */}

@@ -74,8 +74,12 @@ interface ScoredMatch {
   actionKey: string;
   actionLabel: string;
   allowInterim: boolean;
-  /** If true, only matches when the unconsumed utterance is short/standalone (<= 2 words) */
+  /** Debounce delay in ms when executing from interim transcript */
+  settleMs: number;
+  /** If true, only matches short utterances (<=3 words idle, <=2 words during TTS) unless allowTailDuringTTS */
   standaloneOnly: boolean;
+  /** Allows matching at the very end of a longer utterance even while TTS is speaking (e.g. "pausar") */
+  allowTailDuringTTS?: boolean;
   start: number;
   end: number;
   length: number;
@@ -93,7 +97,7 @@ interface SlotConsumptionState {
 /**
  * Normalizes Brazilian Portuguese speech transcripts:
  * - lowercases & strips accents/punctuation
- * - corrects common Chrome PT-BR ASR slips for TV & fullscreen ("t v", "teve", "mudo tv", "moto tv", "full screen")
+ * - corrects common Chrome PT-BR ASR slips ("t v", "teve", "mudo tv", "moto tv", "pag", "paragrafa", "pousar")
  */
 function normalizeTranscript(raw: string): string {
   return raw
@@ -108,6 +112,10 @@ function normalizeTranscript(raw: string): string {
     .replace(/\b(?:mudo|moto|modu|mod)\s+(?:de\s+|da\s+|do\s+)?tv\b/g, 'modo tv')
     .replace(/\bmodo\s+(?:de\s+|da\s+|do\s+)?tv\b/g, 'modo tv')
     .replace(/\bfull\s+screen\b/g, 'fullscreen')
+    .replace(/\bparagrafa\b/g, 'paragrafo')
+    .replace(/\bpag\b/g, 'pagina')
+    .replace(/\bpousar\b/g, 'pausar')
+    .replace(/\bpousa\b/g, 'pausa')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -314,7 +322,7 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
       recognition.lang = 'pt-BR';
       recognition.continuous = true;
       recognition.interimResults = true;
-      recognition.maxAlternatives = 3;
+      recognition.maxAlternatives = 5;
 
       const executeMatchedCommand = (
         slotIndex: number,
@@ -521,8 +529,9 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
             continue;
           }
 
-          // Evaluate up to 3 alternatives on the unconsumed word tail
+          // Evaluate all alternatives (up to 5) on the unconsumed word tail and pick the highest-scoring command
           let bestMatch: ScoredMatch | null = null;
+          let bestAltRank = 99;
           for (let alt = 0; alt < result.length; alt++) {
             const rawAlt = result[alt]?.transcript;
             if (!rawAlt || typeof rawAlt !== 'string') continue;
@@ -539,24 +548,31 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
             const candidate = findBestCommand(altTail, altTailWords.length, handlersRef.current);
             if (!candidate) continue;
 
-            // Single-word / standalone commands NEVER fire on interim and NEVER fire inside long narration!
-            if (candidate.standaloneOnly && (!isFinal || altTailWords.length > 2)) {
-              continue;
-            }
             if (!isFinal && !candidate.allowInterim) {
               continue;
             }
 
-            bestMatch = candidate;
-            break;
+            if (
+              !bestMatch ||
+              candidate.priority > bestMatch.priority ||
+              (candidate.priority === bestMatch.priority && candidate.length > bestMatch.length) ||
+              (candidate.priority === bestMatch.priority &&
+                candidate.length === bestMatch.length &&
+                alt < bestAltRank)
+            ) {
+              bestMatch = candidate;
+              bestAltRank = alt;
+            }
           }
 
           if (bestMatch) {
             if (isFinal) {
               executeMatchedCommand(i, bestMatch, primaryWords.length, true);
             } else {
-              // Brief 230ms stability debounce on interim so multi-word prefixes like
-              // "modo tv" inside "sair do modo tv" NEVER fire prematurely!
+              // Smart stability debounce on interim:
+              // - Multi-word commands settle fast (190ms)
+              // - Single-word commands settle in 420ms so longer phrases like "voltar ao normal"
+              //   or "proximo paragrafo" override them cleanly without waiting 2.5s for isFinal!
               const capturedMatch = bestMatch;
               const capturedSlot = i;
               const capturedWordCount = primaryWords.length;
@@ -567,7 +583,7 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
                 const latestState = slotStatesRef.current.get(capturedSlot);
                 if (latestState?.finalized) return;
                 executeMatchedCommand(capturedSlot, capturedMatch, capturedWordCount, false);
-              }, 230);
+              }, capturedMatch.settleMs);
             }
           } else if (isFinal) {
             clearInterimDebounce();
@@ -735,7 +751,9 @@ export function useVoiceCommands(handlers: VoiceCommandHandlers) {
 }
 
 // ============================================================================
-// POSITION-AWARE, OVERLAP-SAFE, CONTEXT-AWARE COMMAND PARSER
+// NATURAL PT-BR, POSITION-AWARE, CONTEXT-AWARE COMMAND PARSER
+// Supports both infinitive ("aumentar fonte") & colloquial imperative ("aumenta a fonte")
+// with optional Portuguese articles/prepositions, fast interim settle, and smart TTS filtering.
 // ============================================================================
 function findBestCommand(
   t: string,
@@ -753,13 +771,19 @@ function findBestCommand(
     actionLabel: string,
     execute: () => void,
     priority = 10,
-    options?: { allowInterim?: boolean; standaloneOnly?: boolean }
+    options?: {
+      allowInterim?: boolean;
+      standaloneOnly?: boolean;
+      allowTailDuringTTS?: boolean;
+      settleMs?: number;
+    }
   ) => {
     const padded = ` ${t} `;
     for (const p of phrases) {
       const isSingleWord = !p.includes(' ');
       const standaloneOnly = options?.standaloneOnly ?? isSingleWord;
-      const allowInterim = options?.allowInterim ?? !standaloneOnly;
+      const allowInterim = options?.allowInterim ?? true;
+      const settleMs = options?.settleMs ?? (isSingleWord ? 420 : 190);
 
       const needle = ` ${p} `;
       let searchFrom = 0;
@@ -771,7 +795,9 @@ function findBestCommand(
           actionKey,
           actionLabel,
           allowInterim,
+          settleMs,
           standaloneOnly,
+          allowTailDuringTTS: options?.allowTailDuringTTS,
           start,
           end,
           length: p.length,
@@ -790,8 +816,13 @@ function findBestCommand(
     actionKey: string,
     actionLabel: string,
     execute: () => void,
-    priority = 15,
-    options?: { allowInterim?: boolean; standaloneOnly?: boolean }
+    priority = 16,
+    options?: {
+      allowInterim?: boolean;
+      standaloneOnly?: boolean;
+      allowTailDuringTTS?: boolean;
+      settleMs?: number;
+    }
   ) => {
     const gRegex = new RegExp(regex.source, regex.flags.includes('g') ? regex.flags : `${regex.flags}g`);
     let m: RegExpExecArray | null;
@@ -799,14 +830,17 @@ function findBestCommand(
       const matchedText = m[0].trim();
       const isSingleWord = !matchedText.includes(' ');
       const standaloneOnly = options?.standaloneOnly ?? isSingleWord;
-      const allowInterim = options?.allowInterim ?? !standaloneOnly;
+      const allowInterim = options?.allowInterim ?? true;
+      const settleMs = options?.settleMs ?? (isSingleWord ? 420 : 190);
       const start = m.index;
       const end = start + m[0].length;
       candidates.push({
         actionKey,
         actionLabel,
         allowInterim,
+        settleMs,
         standaloneOnly,
+        allowTailDuringTTS: options?.allowTailDuringTTS,
         start,
         end,
         length: matchedText.length,
@@ -819,15 +853,15 @@ function findBestCommand(
 
   // --- 1. SLEEP TIMER ---
   if (h.onSetSleepTimer) {
-    addPhrases(
-      ['desativar temporizador', 'cancelar temporizador', 'desligar temporizador', 'parar temporizador'],
+    addRegex(
+      /\b(?:desativar?|cancelar?|desligar?|parar?|tirar?|remover?)\s+(?:o\s+)?temporizador\b/,
       'sleep-off',
       'Temporizador desativado',
       () => h.onSetSleepTimer?.(null),
-      20
+      22
     );
     const timerMatch = t.match(
-      /(?:temporizador|dormir|sono|desligar em|pausar em)\s+(?:de\s+|em\s+|para\s+)?(.+?)(?:\s+minutos?|\s+min)?$/
+      /(?:temporizador|dormir|sono|desligar?\s+em|pausar?\s+em|parar?\s+em)\s+(?:de\s+|em\s+|para\s+|por\s+)?(.+?)(?:\s+minutos?|\s+min)?$/
     );
     if (timerMatch) {
       const mins = parseSpokenPortugueseNumber(timerMatch[1]);
@@ -836,11 +870,12 @@ function findBestCommand(
           actionKey: `sleep-${mins}`,
           actionLabel: `Temporizador: ${mins} min`,
           allowInterim: false,
+          settleMs: 350,
           standaloneOnly: false,
           start: timerMatch.index || 0,
           end: t.length,
           length: timerMatch[0].length,
-          priority: 25,
+          priority: 26,
           matchedText: timerMatch[0],
           execute: () => h.onSetSleepTimer?.(mins),
         });
@@ -850,7 +885,7 @@ function findBestCommand(
 
   // --- 2. JUMP TO SPECIFIC PAGE / CHAPTER ---
   const pageJumpMatch = t.match(
-    /(?:ir para|va para|vai para|pular para|pule para|acessar|abrir|mostrar)?\s*(?:a\s+|o\s+)?(?:pagina|capitulo)\s+([a-z0-9\s]+)$/
+    /(?:ir\s+para|va\s+para|vai\s+(?:para|pra)|pular?\s+(?:para|pra)|pule\s+(?:para|pra)|acessar?|abrir?|mostrar?|colocar?\s+na|bota[r]?\s+na)?\s*(?:a\s+|o\s+|na\s+|no\s+)?(?:pagina|capitulo)\s+(?:numero\s+)?([a-z0-9\s]+)$/
   );
   if (pageJumpMatch) {
     const pageNum = parseSpokenPortugueseNumber(pageJumpMatch[1]);
@@ -859,49 +894,38 @@ function findBestCommand(
         actionKey: `goto-${pageNum}`,
         actionLabel: `Ir para pág. ${pageNum}`,
         allowInterim: false,
+        settleMs: 350,
         standaloneOnly: false,
         start: pageJumpMatch.index || 0,
         end: t.length,
         length: pageJumpMatch[0].length,
-        priority: 25,
+        priority: 26,
         matchedText: pageJumpMatch[0].trim(),
         execute: () => h.onGoToPage(pageNum),
       });
     }
   }
 
-  // --- 3. TV / PROJECTION MODE (Self-contained regexes, exit ALWAYS beats enter when overlapping) ---
+  // --- 3. TV / PROJECTION MODE (Infinitive + Imperative, exit ALWAYS beats enter when overlapping) ---
   if (h.onExitTVMode) {
     addRegex(
-      /\b(?:sair|sai|saia|desativar|desativa|desligar|desliga|fechar|fecha|tirar|tira|cancelar|cancela|encerrar|encerra|finalizar|remover)\s+(?:do\s+|da\s+|de\s+|o\s+|a\s+)?(?:modo\s+)?(?:tv|projecao|cinema)\b/,
+      /\b(?:sair?|sai|saia|desativar?|desligar?|fechar?|tirar?|cancelar?|encerrar?|finalizar?|remover?)\s+(?:do\s+|da\s+|de\s+|o\s+|a\s+)?(?:modo\s+)?(?:tv|projecao|cinema)\b/,
       'tv-exit',
       'Sair do Modo TV',
       () => h.onExitTVMode?.(),
-      35
+      36
     );
-    addPhrases(
-      [
-        'modo normal',
-        'leitura normal',
-        'tela normal',
-        'voltar ao normal',
-        'voltar pro normal',
-        'voltar para o normal',
-        'voltar ao modo normal',
-        'voltar para o modo normal',
-        'sair do modo',
-        'fechar modo',
-        'desativar modo',
-      ],
+    addRegex(
+      /\b(?:voltar?\s+(?:ao|pro|pra|para\s+o)\s+(?:modo\s+)?normal|modo\s+normal|leitura\s+normal|tela\s+normal|sair?\s+do\s+modo|fechar?\s+(?:o\s+)?modo|desativar?\s+(?:o\s+)?modo)\b/,
       'tv-exit',
       'Sair do Modo TV',
       () => h.onExitTVMode?.(),
-      30
+      32
     );
   }
   if (h.onEnterTVMode) {
     addRegex(
-      /\b(?:entrar\s+(?:no\s+|na\s+)?|ativar\s+(?:o\s+|a\s+)?|ligar\s+(?:o\s+|a\s+)?|abrir\s+(?:o\s+|a\s+)?|colocar\s+(?:no\s+|na\s+|em\s+)?|jogar\s+(?:na\s+|no\s+)?|exibir\s+(?:na\s+|no\s+)?)?(?:modo\s+tv|modo\s+projecao|modo\s+cinema|projetar\s+na\s+tv|projecao\s+na\s+tv|tela\s+da\s+tv|ativar\s+tv|ligar\s+tv|ativar\s+projecao)\b/,
+      /\b(?:(?:entrar?|ativar?|ligar?|abrir?|abre|colocar?|botar?|poe|por|jogar?|exibir?|ir|vai)\s+(?:no\s+|na\s+|em\s+|o\s+|a\s+|pro\s+|pra\s+|para\s+o\s+)?)?(?:modo\s+tv|modo\s+projecao|modo\s+cinema|projetar?\s+na\s+tv|projecao\s+na\s+tv|tela\s+da\s+tv|(?:ativar?|ligar?|colocar?|botar?|jogar?)\s+(?:na\s+|a\s+)?tv|ativar?\s+projecao)\b/,
       'tv-enter',
       'Ativar Modo TV',
       () => h.onEnterTVMode?.(),
@@ -911,28 +935,28 @@ function findBestCommand(
 
   // --- 4. FULLSCREEN & SCREEN FIT ---
   addRegex(
-    /\b(?:sair|sai|saia|desativar|desativa|desligar|desliga|fechar|fecha|tirar|tira|cancelar|encerrar)\s+(?:da\s+|de\s+|do\s+|a\s+|o\s+)?(?:modo\s+)?(?:tela\s+cheia|tela\s+inteira|fullscreen)\b/,
+    /\b(?:sair?|sai|saia|desativar?|desligar?|fechar?|tirar?|cancelar?|encerrar?)\s+(?:da\s+|de\s+|do\s+|a\s+|o\s+)?(?:modo\s+)?(?:tela\s+cheia|tela\s+inteira|fullscreen)\b/,
     'fs-exit',
     'Sair de tela cheia',
     () => h.onExitFullScreen(),
-    34
+    35
   );
   addPhrases(
-    ['janela normal', 'minimizar tela', 'restaurar janela', 'diminuir tela'],
+    ['janela normal', 'minimizar tela', 'minimiza a tela', 'restaurar janela', 'diminuir tela', 'diminui a tela'],
     'fs-exit',
     'Sair de tela cheia',
     () => h.onExitFullScreen(),
     26
   );
   addRegex(
-    /\b(?:entrar\s+(?:em\s+|na\s+|no\s+)?|ativar\s+(?:a\s+|o\s+)?|abrir\s+(?:em\s+)?|colocar\s+(?:em\s+|na\s+)?)?(?:modo\s+)?(?:tela\s+cheia|tela\s+inteira|fullscreen|maximizar\s+tela|ocupar\s+tela)\b/,
+    /\b(?:(?:entrar?|ativar?|abrir?|abre|colocar?|botar?)\s+(?:em\s+|na\s+|no\s+|a\s+|o\s+)?)?(?:modo\s+)?(?:tela\s+cheia|tela\s+inteira|fullscreen|maximizar?\s+(?:a\s+)?tela|ocupar?\s+(?:a\s+)?tela)\b/,
     'fs-enter',
     'Tela cheia',
     () => h.onFullScreen(),
     22
   );
-  addPhrases(
-    ['ajustar tela', 'ajustar a tela', 'ajuste de tela', 'tamanho normal', 'resetar zoom', 'caber na tela', 'enquadrar'],
+  addRegex(
+    /\b(?:ajustar?\s+(?:a\s+)?tela|ajuste\s+de\s+tela|tamanho\s+normal|resetar?\s+(?:o\s+)?zoom|caber\s+na\s+tela|enquadrar?)\b/,
     'fit-screen',
     'Ajustar à tela',
     () => h.onFitScreen(),
@@ -947,51 +971,55 @@ function findBestCommand(
       ? 'Sair do Modo TV'
       : 'Sair de tela cheia';
     addPhrases(
-      ['sair', 'sai', 'saia', 'fechar', 'normal'],
+      ['sair', 'sai', 'saia', 'fechar', 'fecha', 'normal'],
       'context-exit',
       label,
       () => h.onContextExit?.(),
       28,
-      { allowInterim: false, standaloneOnly: true }
+      { allowInterim: true, standaloneOnly: true, allowTailDuringTTS: true, settleMs: 400 }
     );
   }
 
   // --- 5. READING THEMES ---
   if (h.onSetTheme) {
-    addPhrases(
-      ['modo sepia', 'tema sepia', 'ativar sepia', 'leitura sepia', 'cor sepia', 'sepia'],
+    addRegex(
+      /\b(?:(?:ativar?|colocar?|botar?|mudar?\s+(?:para|pra|pro)?|ir\s+(?:para|pra|pro))\s+(?:o\s+|no\s+)?)?(?:modo|tema|leitura|cor)\s+sepia\b/,
       'theme-sepia',
       'Tema Sépia',
       () => h.onSetTheme?.('sepia'),
-      18
+      20
     );
-    addPhrases(
-      ['modo escuro', 'tema escuro', 'modo dark', 'tema dark', 'ativar dark', 'modo noturno', 'tema noturno', 'ativar modo escuro', 'escuro'],
+    addPhrases(['sepia'], 'theme-sepia', 'Tema Sépia', () => h.onSetTheme?.('sepia'), 16);
+
+    addRegex(
+      /\b(?:(?:ativar?|colocar?|botar?|mudar?\s+(?:para|pra|pro)?|ir\s+(?:para|pra|pro))\s+(?:o\s+|no\s+)?)?(?:modo|tema)\s+(?:escuro|dark|noturno)\b/,
       'theme-dark',
       'Tema Escuro',
       () => h.onSetTheme?.('dark'),
-      18
+      20
     );
-    addPhrases(
-      ['modo clean', 'tema clean', 'modo claro', 'tema claro', 'modo branco', 'tema branco', 'ativar claro', 'modo papel', 'tema papel'],
+    addPhrases(['escuro', 'dark'], 'theme-dark', 'Tema Escuro', () => h.onSetTheme?.('dark'), 15);
+
+    addRegex(
+      /\b(?:(?:ativar?|colocar?|botar?|mudar?\s+(?:para|pra|pro)?|ir\s+(?:para|pra|pro))\s+(?:o\s+|no\s+)?)?(?:modo|tema)\s+(?:clean|claro|branco|papel)\b/,
       'theme-clean',
       'Tema Claro',
       () => h.onSetTheme?.('clean'),
-      18
+      20
     );
   }
 
   // --- 6. EPUB BACKGROUND REMOVAL ---
   if (h.onToggleRemoveBackground) {
-    addPhrases(
-      ['remover fundo', 'limpar fundo', 'sem fundo', 'tirar fundo', 'remover cor de fundo', 'tirar cor de fundo'],
+    addRegex(
+      /\b(?:remover?|limpar?|tirar?|desativar?)\s+(?:a\s+cor\s+de\s+|a\s+cor\s+do\s+|o\s+)?fundo\b|\bsem\s+fundo\b/,
       'bg-remove',
       'Remover fundo',
       () => h.onToggleRemoveBackground?.(true),
       20
     );
-    addPhrases(
-      ['restaurar fundo', 'colocar fundo', 'mostrar fundo', 'com fundo', 'voltar fundo'],
+    addRegex(
+      /\b(?:restaurar?|colocar?|botar?|mostrar?|voltar?)\s+(?:a\s+cor\s+de\s+|o\s+)?fundo\b|\bcom\s+fundo\b/,
       'bg-restore',
       'Restaurar fundo',
       () => h.onToggleRemoveBackground?.(false),
@@ -1001,134 +1029,128 @@ function findBestCommand(
 
   // --- 7. BOOKMARKS ---
   if (h.onRemoveBookmark) {
-    addPhrases(
-      ['remover marcador', 'excluir marcador', 'apagar marcador', 'desmarcar pagina', 'desmarcar'],
+    addRegex(
+      /\b(?:remover?|excluir?|apagar?|tirar?)\s+(?:o\s+|esse\s+|este\s+)?marcador\b|\bdesmarcar?(?:\s+(?:a\s+|essa\s+|esta\s+)?pagina)?\b/,
       'bm-remove',
       'Remover marcador',
       () => h.onRemoveBookmark?.(),
-      20
+      21
     );
   }
   if (h.onNextBookmark) {
-    addPhrases(
-      ['proximo marcador', 'avancar marcador', 'seguir marcador'],
+    addRegex(
+      /\b(?:proximo|avancar?|seguir?|ir\s+(?:para|pro)\s+proximo)\s+marcador\b/,
       'bm-next',
       'Próximo marcador',
       () => h.onNextBookmark?.(),
-      20
+      21
     );
   }
   if (h.onPrevBookmark) {
-    addPhrases(
-      ['marcador anterior', 'voltar marcador', 'recuar marcador'],
+    addRegex(
+      /\b(?:marcador\s+anterior|(?:voltar?|recuar?)\s+(?:o\s+|pro\s+)?marcador)\b/,
       'bm-prev',
       'Marcador anterior',
       () => h.onPrevBookmark?.(),
-      20
+      21
     );
   }
   if (h.onCloseBookmarks) {
-    addPhrases(
-      ['fechar marcadores', 'ocultar marcadores', 'esconder marcadores', 'sair dos marcadores'],
+    addRegex(
+      /\b(?:fechar?|ocultar?|esconder?|sair?\s+dos?)\s+(?:os\s+)?marcadores\b/,
       'bm-close',
       'Fechar marcadores',
       () => h.onCloseBookmarks?.(),
-      20
+      21
     );
   }
   if (h.onOpenBookmarks) {
-    addPhrases(
-      ['abrir marcadores', 'ver marcadores', 'mostrar marcadores', 'meus marcadores', 'listar marcadores', 'painel de marcadores', 'exibir marcadores', 'marcadores'],
+    addRegex(
+      /\b(?:(?:abrir?|abre|ver|mostrar?|exibir?|listar?)\s+(?:os\s+|meus\s+)?marcadores|meus\s+marcadores|painel\s+de\s+marcadores)\b/,
       'bm-open',
       'Abrir marcadores',
       () => h.onOpenBookmarks?.(),
-      16
+      19
     );
+    addPhrases(['marcadores'], 'bm-open', 'Abrir marcadores', () => h.onOpenBookmarks?.(), 15);
   }
   if (h.onToggleBookmark) {
-    addPhrases(
-      ['salvar marcador', 'adicionar marcador', 'criar marcador', 'marcar pagina', 'marcar esta pagina', 'novo marcador', 'salvar esta pagina', 'marcar'],
+    addRegex(
+      /\b(?:(?:salvar?|adicionar?|criar?)\s+(?:um\s+|o\s+)?marcador|(?:marcar?|salvar?)\s+(?:a\s+|essa\s+|esta\s+)?pagina|novo\s+marcador)\b/,
       'bm-toggle',
       'Marcar página',
       () => h.onToggleBookmark?.(),
-      16
+      19
     );
+    addPhrases(['marcar', 'marca'], 'bm-toggle', 'Marcar página', () => h.onToggleBookmark?.(), 14);
   }
 
   // --- 8. HISTORY & UNIFIED SETTINGS ---
   if (h.onCloseHistory) {
-    addPhrases(
-      ['fechar historico', 'ocultar historico', 'esconder historico'],
+    addRegex(
+      /\b(?:fechar?|ocultar?|esconder?|sair?\s+do)\s+(?:o\s+)?historico\b/,
       'hist-close',
       'Fechar histórico',
       () => h.onCloseHistory?.(),
-      20
+      21
     );
   }
   if (h.onOpenHistory) {
-    addPhrases(
-      ['abrir historico', 'ver historico', 'mostrar historico', 'meus livros', 'livros recentes', 'historico de leitura', 'historico'],
+    addRegex(
+      /\b(?:(?:abrir?|abre|ver|mostrar?|exibir?)\s+(?:o\s+)?historico|meus\s+livros|livros\s+recentes|historico\s+de\s+leitura)\b/,
       'hist-open',
       'Abrir histórico',
       () => h.onOpenHistory?.(),
-      16
+      19
     );
+    addPhrases(['historico'], 'hist-open', 'Abrir histórico', () => h.onOpenHistory?.(), 15);
   }
   if (h.onCloseSettings || h.onCloseTTSSettings) {
-    addPhrases(
-      ['fechar configuracoes', 'fechar ajustes', 'fechar voz', 'fechar vozes', 'fechar configuracoes de voz', 'ocultar voz'],
+    addRegex(
+      /\b(?:fechar?|ocultar?|esconder?|sair?\s+das?)\s+(?:as\s+|os\s+)?(?:configuracoes|ajustes|voz|vozes|configuracoes\s+de\s+voz)\b/,
       'settings-close',
       'Fechar configurações',
       () => (h.onCloseSettings || h.onCloseTTSSettings)?.(),
-      20
+      22
     );
   }
   if (h.onOpenTTSSettings) {
-    addPhrases(
-      ['configurar voz', 'ajustar tom', 'mudar voz', 'trocar voz', 'abrir voz', 'opcoes de voz', 'configuracoes de voz', 'ajustar voz', 'tom da voz', 'voz do narrador'],
+    addRegex(
+      /\b(?:(?:configurar?|ajustar?|mudar?|trocar?|abrir?|abre)\s+(?:a\s+|o\s+|as\s+)?(?:voz|vozes|tom|tom\s+da\s+voz)|(?:opcoes|configuracoes)\s+de\s+voz|voz\s+do\s+narrador)\b/,
       'voice-settings-open',
       'Configurações de voz',
       () => h.onOpenTTSSettings?.(),
-      20
+      21
     );
   }
   if (h.onOpenSettings) {
-    addPhrases(
-      ['abrir configuracoes', 'configuracoes', 'abrir ajustes', 'ajustes', 'menu de configuracoes'],
+    addRegex(
+      /\b(?:(?:abrir?|abre|mostrar?)\s+(?:as\s+|os\s+)?(?:configuracoes|ajustes)|menu\s+de\s+configuracoes)\b/,
       'settings-open',
       'Abrir configurações',
       () => h.onOpenSettings?.(),
-      16
+      19
     );
+    addPhrases(['configuracoes', 'ajustes'], 'settings-open', 'Abrir configurações', () => h.onOpenSettings?.(), 15);
   }
 
   // --- 9. BAR COLLAPSE / EXPAND ---
   if (h.onCollapseFooter) {
-    addPhrases(
-      [
-        'recolher barra', 'contrair barra', 'minimizar barra', 'ocultar barra', 'esconder barra', 'fechar barra',
-        'recolher player', 'contrair player', 'minimizar player', 'ocultar player', 'esconder player',
-        'recolher rodape', 'contrair rodape', 'ocultar rodape', 'esconder rodape',
-        'recolher controles', 'esconder controles', 'ocultar controles',
-      ],
+    addRegex(
+      /\b(?:recolher?|contrair?|minimizar?|ocultar?|esconder?|fechar?|abaixar?|baixar?)\s+(?:a\s+|o\s+|os\s+)?(?:barra|player|rodape|controles)\b/,
       'bar-collapse',
       'Recolher barra',
       () => h.onCollapseFooter?.(),
-      20
+      21
     );
   }
   if (h.onExpandFooter) {
-    addPhrases(
-      [
-        'expandir barra', 'mostrar barra', 'exibir barra', 'abrir barra', 'revelar barra',
-        'expandir player', 'mostrar player', 'exibir player', 'revelar player',
-        'expandir rodape', 'mostrar rodape', 'exibir rodape',
-        'mostrar controles', 'exibir controles',
-      ],
+    addRegex(
+      /\b(?:expandir?|mostrar?|exibir?|abrir?|abre|revelar?|subir?|sobe)\s+(?:a\s+|o\s+|os\s+)?(?:barra|player|rodape|controles)\b/,
       'bar-expand',
       'Mostrar barra',
       () => h.onExpandFooter?.(),
-      20
+      21
     );
   }
   if (h.onImmersiveMode) {
@@ -1143,107 +1165,141 @@ function findBestCommand(
 
   // --- 10. FONT SIZE & ZOOM ---
   if (h.onIncreaseFontSize) {
-    addPhrases(
-      ['aumentar fonte', 'letra maior', 'fonte maior', 'aumentar texto', 'texto maior', 'aumentar letra', 'letra grande'],
+    addRegex(
+      /\b(?:(?:aumentar?|ampliar?|subir?|sobe)\s+(?:a\s+|o\s+)?(?:fonte|letra|texto)|(?:letra|fonte|texto)\s+(?:maior|grande))\b/,
       'font-up',
       'Aumentar fonte',
       () => h.onIncreaseFontSize?.(),
-      18
+      20
     );
   }
   if (h.onDecreaseFontSize) {
-    addPhrases(
-      ['diminuir fonte', 'letra menor', 'fonte menor', 'diminuir texto', 'texto menor', 'diminuir letra', 'letra pequena'],
+    addRegex(
+      /\b(?:(?:diminuir?|reduzir?|abaixar?|baixar?)\s+(?:a\s+|o\s+)?(?:fonte|letra|texto)|(?:letra|fonte|texto)\s+(?:menor|pequena|pequeno))\b/,
       'font-down',
       'Diminuir fonte',
       () => h.onDecreaseFontSize?.(),
-      18
+      20
     );
   }
-  addPhrases(
-    ['aumentar zoom', 'mais zoom', 'aproximar', 'ampliar', 'zoom in', 'dar zoom'],
+  addRegex(
+    /\b(?:(?:aumentar?|dar?|subir?|sobe|mais)\s+(?:o\s+)?zoom|zoom\s+in)\b/,
     'zoom-in',
     'Aumentar zoom',
     () => h.onZoomIn(),
-    16
+    19
   );
-  addPhrases(
-    ['diminuir zoom', 'menos zoom', 'afastar', 'reduzir zoom', 'zoom out', 'tirar zoom'],
+  addPhrases(['aproximar', 'aproxima', 'ampliar', 'amplia'], 'zoom-in', 'Aumentar zoom', () => h.onZoomIn(), 15);
+  addRegex(
+    /\b(?:(?:diminuir?|reduzir?|tirar?|abaixar?|baixar?|menos)\s+(?:o\s+)?zoom|zoom\s+out)\b/,
     'zoom-out',
     'Diminuir zoom',
     () => h.onZoomOut(),
-    16
+    19
   );
+  addPhrases(['afastar', 'afasta'], 'zoom-out', 'Diminuir zoom', () => h.onZoomOut(), 15);
 
   // --- 11. SPEED CONTROLS ---
-  addPhrases(
-    ['aumentar velocidade', 'mais rapido', 'acelerar', 'agilizar', 'aumentar ritmo', 'falar mais rapido', 'fala mais rapido', 'leitura mais rapida'],
+  addRegex(
+    /\b(?:(?:aumentar?|subir?|sobe|acelerar?)\s+(?:a\s+|o\s+)?(?:velocidade|ritmo|leitura)|(?:falar?|ler|leitura)?\s*mais\s+rapid[oa])\b/,
     'speed-up',
     'Mais rápido',
     () => h.onIncreaseSpeed(),
-    18
+    21
   );
-  addPhrases(
-    ['diminuir velocidade', 'mais devagar', 'desacelerar', 'reduzir ritmo', 'reduzir velocidade', 'falar mais devagar', 'fala mais devagar', 'mais lento'],
+  addPhrases(['acelerar', 'acelera', 'agilizar'], 'speed-up', 'Mais rápido', () => h.onIncreaseSpeed(), 16);
+  addRegex(
+    /\b(?:(?:diminuir?|reduzir?|abaixar?|baixar?|desacelerar?)\s+(?:a\s+|o\s+)?(?:velocidade|ritmo|leitura)|(?:falar?|ler|leitura)?\s*mais\s+(?:devagar|lent[oa]))\b/,
     'speed-down',
     'Mais devagar',
     () => h.onDecreaseSpeed(),
-    18
+    21
   );
+  addPhrases(['desacelerar', 'desacelera'], 'speed-down', 'Mais devagar', () => h.onDecreaseSpeed(), 16);
 
   // --- 12. PARAGRAPH NAVIGATION ---
   if (h.onNextParagraph) {
-    addPhrases(
-      ['proximo paragrafo', 'avancar paragrafo', 'seguir paragrafo', 'pular paragrafo', 'outro paragrafo', 'paragrafo seguinte', 'ir para proximo paragrafo'],
+    addRegex(
+      /\b(?:(?:avancar?|seguir?|pular?|passar?|mudar?|ir\s+(?:para|pro))\s+(?:o\s+|de\s+|pro\s+)?(?:proximo\s+)?paragrafo|proximo\s+paragrafo|outro\s+paragrafo|paragrafo\s+seguinte)\b/,
       'para-next',
       'Próximo parágrafo',
       () => h.onNextParagraph?.(),
-      24
+      26
     );
   }
   if (h.onPrevParagraph) {
-    addPhrases(
-      ['paragrafo anterior', 'voltar paragrafo', 'recuar paragrafo', 'retornar paragrafo', 'repetir paragrafo', 'releia o paragrafo', 'reler paragrafo'],
+    addRegex(
+      /\b(?:(?:voltar?|recuar?|retornar?|repetir?|reler|releia)\s+(?:o\s+|um\s+|pro\s+)?paragrafo|paragrafo\s+anterior)\b/,
       'para-prev',
       'Parágrafo anterior',
       () => h.onPrevParagraph?.(),
-      24
+      26
     );
   }
 
   // --- 13. PLAYBACK CONTROLS ---
-  addPhrases(
-    ['parar leitura', 'encerrar leitura', 'cancelar leitura', 'stop reading', 'parar tudo', 'resetar leitura', 'zerar leitura'],
+  addRegex(
+    /\b(?:(?:parar?|pare|encerrar?|cancelar?|resetar?|zerar?)\s+(?:a\s+)?leitura|stop\s+reading|parar?\s+tudo)\b/,
     'tts-stop',
     'Parar leitura',
     () => h.onStop(),
-    22
+    24
   );
-  addPhrases(
-    ['pausar leitura', 'dar pausa', 'pausar', 'pausa', 'parar', 'interromper', 'silenciar', 'silencio', 'pause', 'stop'],
+  addRegex(
+    /\b(?:(?:pausar?|pause|dar?\s+(?:uma\s+)?pausa|interromper?)\s+(?:a\s+)?leitura|dar?\s+(?:uma\s+)?pausa|pode\s+pausar?)\b/,
     'tts-pause',
     'Pausar',
     () => h.onPause(),
-    15
+    22
   );
+  // Critical pause words work even at the tail of an utterance while TTS is speaking!
   addPhrases(
-    ['continuar leitura', 'iniciar leitura', 'retomar leitura', 'comecar a ler', 'volta a ler', 'voltar a ler', 'ler', 'leia', 'continuar', 'tocar', 'reproduzir', 'iniciar', 'retomar', 'prosseguir', 'comecar', 'play'],
+    ['pausar', 'pausa', 'pause', 'parar', 'pare', 'stop', 'silencio', 'silenciar'],
+    'tts-pause',
+    'Pausar',
+    () => h.onPause(),
+    18,
+    { allowInterim: true, standaloneOnly: true, allowTailDuringTTS: true, settleMs: 360 }
+  );
+  addRegex(
+    /\b(?:(?:continuar?|iniciar?|retomar?|comecar?|voltar?)\s+(?:a\s+)?(?:leitura|ler|lendo)|(?:ler|leia|le)\s+(?:pra|para)\s+mim|pode\s+(?:ler|continuar))\b/,
     'tts-resume',
     'Ler / Continuar',
     () => h.onResume(),
-    14
+    20
+  );
+  addPhrases(
+    ['ler', 'leia', 'continuar', 'continua', 'tocar', 'toca', 'reproduzir', 'iniciar', 'inicia', 'retomar', 'retoma', 'prosseguir', 'comecar', 'comeca', 'play'],
+    'tts-resume',
+    'Ler / Continuar',
+    () => h.onResume(),
+    15
   );
 
   // --- 14. PAGE / CHAPTER NAVIGATION ---
+  addRegex(
+    /\b(?:(?:avancar?|virar?|passar?|mudar?|pular?|ir\s+(?:para|pra))\s+(?:a\s+|de\s+|uma\s+)?(?:proxima\s+)?(?:pagina|capitulo)|proxima\s+pagina|pagina\s+seguinte|proximo\s+capitulo|(?:ir|vai)\s+(?:para|pra)\s+frente)\b/,
+    'page-next',
+    'Próxima página',
+    () => h.onNextPage(),
+    22
+  );
   addPhrases(
-    ['proxima pagina', 'avancar pagina', 'pagina seguinte', 'virar pagina', 'virar a pagina', 'passar pagina', 'passa a pagina', 'proximo capitulo', 'avancar capitulo', 'ir para frente', 'vai pra frente', 'proxima', 'proximo', 'avancar'],
+    ['proxima', 'proximo', 'avancar', 'avanca'],
     'page-next',
     'Próxima página',
     () => h.onNextPage(),
     14
   );
+  addRegex(
+    /\b(?:(?:voltar?|recuar?|retornar?)\s+(?:a\s+|uma\s+|de\s+)?(?:pagina|capitulo)|pagina\s+anterior|capitulo\s+anterior)\b/,
+    'page-prev',
+    'Página anterior',
+    () => h.onPrevPage(),
+    22
+  );
   addPhrases(
-    ['pagina anterior', 'voltar pagina', 'voltar a pagina', 'volta a pagina', 'recuar pagina', 'capitulo anterior', 'voltar capitulo', 'anterior', 'voltar', 'retornar', 'recuar'],
+    ['anterior', 'voltar', 'volta', 'retornar', 'recuar'],
     'page-prev',
     'Página anterior',
     () => h.onPrevPage(),
@@ -1252,8 +1308,17 @@ function findBestCommand(
 
   if (candidates.length === 0) return null;
 
-  // Filter out standalone-only single-word matches when the utterance has > 2 words
-  const valid = candidates.filter((c) => !c.standaloneOnly || wordCount <= 2);
+  const ttsPlaying = Boolean(ctx.isTTSPlaying);
+  const valid = candidates.filter((c) => {
+    if (!c.standaloneOnly) return true;
+    // When TTS is reading aloud, allow critical tail commands (pausar, sair, etc.) at the very end
+    if (ttsPlaying && c.allowTailDuringTTS && c.end >= t.length - 1) {
+      return true;
+    }
+    // Otherwise allow short standalone utterances (up to 3 words when idle, 2 when TTS playing)
+    return wordCount <= (ttsPlaying ? 2 : 3);
+  });
+
   if (valid.length === 0) return null;
 
   // Pick the LATEST command spoken in the transcript;

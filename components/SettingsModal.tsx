@@ -2,12 +2,13 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   X, Sliders, Volume2, Tv, Command, Sun, Coffee, Moon,
   ZoomIn, ZoomOut, Monitor, RotateCcw, Eraser, Maximize, Minimize,
-  BookMarked, Clock, Upload, Mic, Play, Square, Check, Sparkles,
+  BookMarked, Clock, Upload, Mic, MicOff, Play, Square, Check, Sparkles,
   User, UserCheck, Music, Timer, ChevronDown, EyeOff, Type, Palette, LogOut,
   Loader2, AlertCircle, Cpu, Download, Trash2, HardDrive
 } from 'lucide-react';
 import { SmartTTSHook, ReadingTheme, TVModeConfig, DocFormat, PiperDownloadProgress } from '../types';
 import { SleepTimerState } from '../hooks/useSleepTimer';
+import type { MicStatus, VoiceFeedback } from '../hooks/useVoiceCommands';
 import {
   PIPER_TTS_VOICES,
   synthesizeWithPiperTTS,
@@ -54,6 +55,13 @@ interface SettingsModalProps {
   onResetTvConfig: () => void;
   onActivateTVMode: () => void;
   onExitTVMode: () => void;
+  // Live Voice Control Status (for Comandos tab diagnostics)
+  isListening?: boolean;
+  micStatus?: MicStatus;
+  micError?: string | null;
+  interimTranscript?: string;
+  lastVoiceFeedback?: VoiceFeedback | null;
+  onToggleListening?: () => void;
 }
 
 type VoiceFilter = 'all-pt' | 'female' | 'male';
@@ -97,6 +105,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onResetTvConfig,
   onActivateTVMode,
   onExitTVMode,
+  isListening = false,
+  micStatus = 'idle',
+  micError = null,
+  interimTranscript = '',
+  lastVoiceFeedback = null,
+  onToggleListening,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [voiceFilter, setVoiceFilter] = useState<VoiceFilter>('all-pt');
@@ -1422,28 +1436,99 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {/* ================= TAB 4: COMANDOS & ATALHOS ================= */}
           {activeTab === 'commands' && (
-            <div className={`rounded-2xl p-4 border space-y-3 ${sectionCard}`}>
-              <p className={`text-xs leading-relaxed ${mutedText}`}>
-                Ative o microfone na barra flutuante para usar os comandos de voz abaixo, ou utilize os atalhos de teclado correspondentes.
-              </p>
-              <div className="space-y-2.5">
-                {voiceCommandsList.map((item, idx) => (
-                  <div
-                    key={idx}
-                    className="pb-2.5 border-b border-black/10 dark:border-white/10 last:border-0 last:pb-0 flex items-start gap-2.5"
-                  >
-                    <Mic size={14} className="mt-1 shrink-0 text-amber-500" />
+            <div className="space-y-3">
+              {/* Live Voice Command Diagnostics & Mic Toggle */}
+              {onToggleListening && (
+                <div className={`rounded-2xl p-4 border space-y-2.5 ${sectionCard}`}>
+                  <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <strong className={`text-xs sm:text-sm ${headingText}`}>{item.cmd}</strong>
-                        <span className={`text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-md ${pillBtn}`}>
-                          {item.cat}
-                        </span>
-                      </div>
-                      <p className={`text-xs mt-0.5 ${mutedText}`}>{item.desc}</p>
+                      <span className={`text-xs sm:text-sm font-bold flex items-center gap-2 ${headingText}`}>
+                        <Mic size={15} className={isListening ? 'text-emerald-500' : 'text-amber-500'} />
+                        Testar Microfone e Comandos
+                      </span>
+                      <p className={`text-[11px] mt-0.5 ${mutedText}`}>
+                        Fale naturalmente (ex.: &ldquo;aumenta a fonte&rdquo;, &ldquo;pausa&rdquo;, &ldquo;próxima página&rdquo;, &ldquo;modo TV&rdquo;).
+                      </p>
                     </div>
+                    <button
+                      type="button"
+                      onClick={onToggleListening}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 border shrink-0 transition active:scale-95 ${
+                        isListening
+                          ? 'bg-emerald-600 text-white border-emerald-500 hover:bg-emerald-700'
+                          : accentActive
+                      }`}
+                    >
+                      {isListening ? <MicOff size={13} /> : <Mic size={13} />}
+                      <span>{isListening ? 'Desativar' : 'Ativar Voz'}</span>
+                    </button>
                   </div>
-                ))}
+
+                  {isListening && (
+                    <div
+                      className={`px-3 py-2 rounded-xl border text-xs flex items-center gap-2 ${
+                        isDark
+                          ? 'bg-[#0b0d12] border-white/10 text-stone-200'
+                          : isSepia
+                          ? 'bg-[#fbf5e7] border-[#d6c29d] text-[#2e2115]'
+                          : 'bg-stone-50 border-stone-200 text-stone-800'
+                      }`}
+                    >
+                      <span
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          micStatus === 'listening'
+                            ? 'bg-emerald-500 animate-pulse'
+                            : micStatus === 'reconnecting'
+                            ? 'bg-amber-500 animate-pulse'
+                            : 'bg-rose-500'
+                        }`}
+                      />
+                      <span className="truncate">
+                        {interimTranscript ? (
+                          <span className="italic opacity-90">Ouvindo: &ldquo;{interimTranscript}&rdquo;</span>
+                        ) : lastVoiceFeedback ? (
+                          lastVoiceFeedback.matched ? (
+                            <span className="text-emerald-500 font-semibold">
+                              ✓ {lastVoiceFeedback.actionLabel} (&ldquo;{lastVoiceFeedback.transcript}&rdquo;)
+                            </span>
+                          ) : (
+                            <span className="opacity-75">Ouvido: &ldquo;{lastVoiceFeedback.transcript}&rdquo; (não corresponde a um comando)</span>
+                          )
+                        ) : micError ? (
+                          <span className="text-amber-500">{micError}</span>
+                        ) : (
+                          <span className="opacity-70">Microfone ativo — diga um comando da lista abaixo...</span>
+                        )}
+                      </span>
+                    </div>
+                  )}
+
+                  <p className={`text-[11px] leading-relaxed ${mutedText}`}>
+                    Dica: se estiver ouvindo o livro em volume alto nas caixas de som, o microfone pode captar a voz do narrador junto com a sua — usar fone de ouvido ou dizer comandos compostos (como <strong>&ldquo;pausar leitura&rdquo;</strong> ou <strong>&ldquo;sair do modo TV&rdquo;</strong>) melhora muito a precisão.
+                  </p>
+                </div>
+              )}
+
+              <div className={`rounded-2xl p-4 border space-y-3 ${sectionCard}`}>
+                <div className="space-y-2.5">
+                  {voiceCommandsList.map((item, idx) => (
+                    <div
+                      key={idx}
+                      className="pb-2.5 border-b border-black/10 dark:border-white/10 last:border-0 last:pb-0 flex items-start gap-2.5"
+                    >
+                      <Mic size={14} className="mt-1 shrink-0 text-amber-500" />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <strong className={`text-xs sm:text-sm ${headingText}`}>{item.cmd}</strong>
+                          <span className={`text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-md ${pillBtn}`}>
+                            {item.cat}
+                          </span>
+                        </div>
+                        <p className={`text-xs mt-0.5 ${mutedText}`}>{item.desc}</p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
           )}
