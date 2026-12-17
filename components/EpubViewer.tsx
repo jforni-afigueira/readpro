@@ -572,9 +572,6 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
     }
   }, [currentPage, chapters.length]);
 
-  // Combined scale factor (base scale * font scale)
-  const calculatedFontPercent = Math.round(fontSizeScale * 105);
-
   return (
     <div className="w-full h-full flex flex-col items-center justify-start p-3 sm:p-5 md:p-8 select-text relative">
       {/* Loading Overlay */}
@@ -730,10 +727,6 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
           {/* Rendered Chapter Container with Focus / Cinema Styling & Dynamic Theme */}
           <div
             ref={contentContainerRef}
-            style={{
-              fontSize: `${calculatedFontPercent}%`,
-              lineHeight: 1.85,
-            }}
             className={`flex-1 w-full rounded-3xl p-6 sm:p-10 md:p-14 font-serif overflow-y-auto transition-colors duration-300 border ${
               removePageBackground
                 ? theme === 'dark'
@@ -748,22 +741,45 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
                 : 'bg-white text-stone-900 border-stone-200/80 shadow-md'
             }`}
           >
-            {removePageBackground && (
-              <style>{`
-                .epub-no-bg, .epub-no-bg *:not(.epub-word-active) {
-                  background-color: transparent !important;
-                  background-image: none !important;
-                }
-              `}</style>
-            )}
+            <style>{`
+              .epub-scaled-content {
+                font-size: ${Math.round(fontSizeScale * 18)}px !important;
+                line-height: 1.75 !important;
+              }
+              .epub-scaled-content p,
+              .epub-scaled-content li,
+              .epub-scaled-content blockquote,
+              .epub-scaled-content td,
+              .epub-scaled-content th,
+              .epub-scaled-content dd,
+              .epub-scaled-content dt {
+                font-size: 1em !important;
+                line-height: 1.75 !important;
+              }
+              .epub-scaled-content span {
+                font-size: inherit !important;
+              }
+              .epub-scaled-content h1 { font-size: 1.65em !important; line-height: 1.3 !important; }
+              .epub-scaled-content h2 { font-size: 1.4em !important; line-height: 1.35 !important; }
+              .epub-scaled-content h3 { font-size: 1.2em !important; line-height: 1.4 !important; }
+              .epub-scaled-content h4 { font-size: 1.1em !important; line-height: 1.4 !important; }
+              .epub-scaled-content sup,
+              .epub-scaled-content sub { font-size: 0.72em !important; }
+              ${removePageBackground ? `
+              .epub-no-bg, .epub-no-bg *:not(.epub-word-active) {
+                background-color: transparent !important;
+                background-image: none !important;
+              }
+              ` : ''}
+            `}</style>
             <div
               ref={chapterBodyRef}
-              className={`prose max-w-none ${removePageBackground ? 'epub-no-bg' : ''}
+              className={`prose max-w-none epub-scaled-content ${removePageBackground ? 'epub-no-bg' : ''}
                 prose-headings:font-sans prose-headings:font-bold prose-headings:tracking-tight 
-                prose-h1:text-2xl prose-h1:mb-6 prose-h1:mt-2
-                prose-h2:text-xl prose-h2:mb-4 prose-h2:mt-6
-                prose-h3:text-lg prose-h3:mb-3 prose-h3:mt-4
-                prose-p:mb-5 prose-p:leading-relaxed prose-p:p-0.5
+                prose-h1:mb-6 prose-h1:mt-2
+                prose-h2:mb-4 prose-h2:mt-6
+                prose-h3:mb-3 prose-h3:mt-4
+                prose-p:mb-5 prose-p:p-0.5
                 prose-img:rounded-2xl prose-img:mx-auto prose-img:my-6 prose-img:shadow-sm prose-img:max-h-[500px] prose-img:object-contain
                 prose-blockquote:border-l-4 prose-blockquote:pl-4 prose-blockquote:italic
                 prose-ul:list-disc prose-ul:pl-6 prose-ul:my-4

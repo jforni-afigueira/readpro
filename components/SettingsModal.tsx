@@ -464,7 +464,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     { cat: 'Voz & Velocidade', cmd: 'Aumentar / Diminuir velocidade', desc: 'Ajusta o ritmo da fala durante a leitura.' },
     { cat: 'Aparência', cmd: 'Modo escuro / Modo sépia / Modo claro', desc: 'Alterna o tema visual instantaneamente.' },
     { cat: 'Aparência', cmd: 'Remover fundo / Restaurar fundo', desc: 'Remove ou restaura a cor de fundo da página em arquivos EPUB.' },
-    { cat: 'Zoom & Fonte', cmd: 'Aumentar / Diminuir zoom ou fonte', desc: 'Amplia ou reduz PDF e EPUB (atalhos Ctrl+ / Ctrl- / Ctrl+0); diga "Ajustar tela" para resetar.' },
+    { cat: 'Zoom & Fonte', cmd: 'Aumentar / Diminuir zoom ou fonte', desc: 'Amplia ou reduz a fonte/zoom do livro (PDF e EPUB) sem interferir no Ctrl+ / Ctrl- do navegador.' },
     { cat: 'Temporizador', cmd: 'Temporizador 15 minutos / Desativar temporizador', desc: 'Define ou cancela o temporizador de sono por voz.' },
     { cat: 'Marcadores', cmd: 'Marcar página / Abrir marcadores / Próximo marcador', desc: 'Salva ou navega entre seus marcadores (Alt+M / Alt+B).' },
     { cat: 'Painéis', cmd: 'Abrir configurações / Abrir histórico / Recolher barra', desc: 'Controla painéis e barra flutuante (Alt+H / Alt+V / Alt+P).' },

@@ -439,15 +439,15 @@ const App: React.FC = () => {
     setScale(computeFitScale(pdfBaseWidthRef.current));
   }, [computeFitScale]);
 
-  // Unified Smart Zoom / Font Size (works identically for voice commands AND Ctrl+ / Ctrl- / Ctrl+0)
+  // Unified Smart Zoom / Font Size for voice commands & UI controls (leaves native browser Ctrl+/Ctrl- untouched!)
   const handleSmartZoomIn = useCallback(() => {
     if (format === 'epub') {
       setFontSizeScale(prev => {
-        const next = Math.min(3.5, Math.round((prev + 0.15) * 100) / 100);
+        const next = Math.min(3.5, Math.round((prev + 0.2) * 100) / 100);
         try {
           localStorage.setItem('leitor_font_size_scale', next.toString());
         } catch {}
-        showToast(`Fonte: ${Math.round(next * 100)}%`, 1800);
+        showToast(`Fonte / Zoom: ${Math.round(next * 100)}%`, 1800);
         return next;
       });
     } else {
@@ -462,11 +462,11 @@ const App: React.FC = () => {
   const handleSmartZoomOut = useCallback(() => {
     if (format === 'epub') {
       setFontSizeScale(prev => {
-        const next = Math.max(0.75, Math.round((prev - 0.15) * 100) / 100);
+        const next = Math.max(0.75, Math.round((prev - 0.2) * 100) / 100);
         try {
           localStorage.setItem('leitor_font_size_scale', next.toString());
         } catch {}
-        showToast(`Fonte: ${Math.round(next * 100)}%`, 1800);
+        showToast(`Fonte / Zoom: ${Math.round(next * 100)}%`, 1800);
         return next;
       });
     } else {
@@ -703,24 +703,6 @@ const App: React.FC = () => {
         return;
       }
 
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && file) {
-        if (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd') {
-          e.preventDefault();
-          handleSmartZoomIn();
-          return;
-        }
-        if (e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract') {
-          e.preventDefault();
-          handleSmartZoomOut();
-          return;
-        }
-        if (e.key === '0' || e.code === 'Numpad0') {
-          e.preventDefault();
-          handleSmartZoomReset();
-          return;
-        }
-      }
-
       if (e.altKey && (e.key === 'm' || e.key === 'M')) {
         e.preventDefault();
         toggleCurrentPageBookmark(getCurrentPageSnippet());
@@ -805,9 +787,6 @@ const App: React.FC = () => {
     isTVMode,
     handleQuickToggleTVMode,
     exitTVMode,
-    handleSmartZoomIn,
-    handleSmartZoomOut,
-    handleSmartZoomReset,
   ]);
 
   // --- Voice Command Integration ---
